@@ -1,0 +1,115 @@
+/************************
+ * Made by [MR Ferry™]  *
+ * on Desember 2026     *
+ ************************/
+
+import {type FormEvent, useCallback, useEffect, useMemo, useState} from 'react';
+import {NavLink, Outlet, useMatch, useNavigate} from 'react-router-dom';
+import {chatSocket} from '@/core/realtime/chatSocket';
+import {useAuth} from '@/features/auth/authContext';
+import {roomApi} from './roomApi';
+import type {ChatOutletContext, Room} from './types';
+import {useSocketState} from './useSocketState';
+
+export function ChatLayout() {
+	const {user, logout} = useAuth();
+	const navigate = useNavigate();
+	const socket = useSocketState();
+	const activeRoomId = useMatch('/rooms/:roomId')?.params.roomId ?? null;
+	const [rooms, setRooms] = useState<Room[]>([]);
+	const [unread, setUnread] = useState<Record<string, number>>({});
+	const [name, setName] = useState('');
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		chatSocket.start();
+		return () => chatSocket.stop();
+	}, []);
+
+	useEffect(() => {
+		let active = true;
+		roomApi.list().then((list) => {
+			if (!active) return;
+			setRooms(list);
+			list.forEach((room) => chatSocket.subscribe(room.id));
+		}).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not load rooms'));
+		return () => {
+			active = false;
+		};
+	}, []);
+
+	useEffect(() => chatSocket.onFrame((frame) => {
+		if (frame.type === 'MESSAGE' && frame.roomId !== activeRoomId && frame.message.senderId !== user?.userId) {
+			setUnread((current) => ({...current, [frame.roomId]: (current[frame.roomId] ?? 0) + 1}));
+		}
+		if (frame.type === 'MEMBER_LEFT' && frame.userId === user?.userId) {
+			setRooms((current) => current.filter((room) => room.id !== frame.roomId));
+		}
+	}), [activeRoomId, user?.userId]);
+
+	const upsertRoom = useCallback((room: Room) => {
+		setRooms((current) => [room, ...current.filter((existing) => existing.id !== room.id)]);
+		chatSocket.subscribe(room.id);
+	}, []);
+
+	const removeRoom = useCallback((roomId: string) => {
+		setRooms((current) => current.filter((room) => room.id !== roomId));
+		chatSocket.unsubscribe(roomId);
+	}, []);
+
+	const markRead = useCallback((roomId: string) => {
+		setUnread((current) => (current[roomId] ? {...current, [roomId]: 0} : current));
+	}, []);
+
+	const context = useMemo<ChatOutletContext>(() => ({rooms, upsertRoom, removeRoom, markRead}),
+			[rooms, upsertRoom, removeRoom, markRead]);
+
+	async function createRoom(event: FormEvent) {
+		event.preventDefault();
+		if (!name.trim()) return;
+		setError(null);
+		try {
+			const room = await roomApi.create(name);
+			upsertRoom(room);
+			setName('');
+			navigate(`/rooms/${room.id}`);
+		} catch (e) {
+			setError(e instanceof Error ? e.message : 'Could not create the room');
+		}
+	}
+
+	return (
+			<div className="chat-layout">
+				<aside className="sidebar">
+					<header className="sidebar-header">
+						<div>
+							<strong>{user?.displayName}</strong>
+							<div className="muted small">@{user?.username}</div>
+						</div>
+						<button className="ghost" onClick={() => void logout()}>Log out</button>
+					</header>
+					<div className={`status status-${socket.status}`}>
+						<span className="dot"/>
+						{socket.status === 'open' ? `Connected to ${socket.nodeId}` : socket.status === 'connecting' ? 'Connecting…' : 'Offline'}
+					</div>
+					<form className="create-room" onSubmit={createRoom}>
+						<input placeholder="New room name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)}/>
+						<button type="submit" disabled={!name.trim()}>Create</button>
+					</form>
+					{error && <p className="error small">{error}</p>}
+					<nav className="room-list">
+						{rooms.length === 0 && <p className="muted small">No rooms yet. Create one or open an invite link.</p>}
+						{rooms.map((room) => (
+								<NavLink key={room.id} to={`/rooms/${room.id}`} className="room-link">
+									<span className="room-name">{room.name}</span>
+									{!!unread[room.id] && <span className="badge">{unread[room.id]}</span>}
+								</NavLink>
+						))}
+					</nav>
+				</aside>
+				<main className="main">
+					<Outlet context={context}/>
+				</main>
+			</div>
+	);
+}

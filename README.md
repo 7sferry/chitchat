@@ -1,0 +1,301 @@
+# Chitchat
+
+A group chat app: users register, log in, create rooms, share an invite link, and chat in real time. The backend runs as **3 identical nodes** behind nginx; a user connected to node-1 chats live with a user on node-3.
+
+| Layer | Tech |
+|---|---|
+| Frontend | Vite + React 19 + TypeScript, react-router |
+| Backend | Java 25, Spring Boot 4.2 (Web MVC, WebSocket, Security, Data JPA, Flyway) |
+| Realtime | Raw WebSocket (`/api/ws`), fanned out across nodes over **Redis Pub/Sub** |
+| Cache | Redis: sessions, access tokens, room membership, WebSocket tickets |
+| Database | PostgreSQL 16 (schema managed by Flyway) |
+| Gateway | nginx: serves the SPA, load-balances `/api` (`least_conn`) and WebSockets |
+| Auth | Ed25519-signed JWT access token (memory only) + rotating opaque refresh token (httpOnly cookie) |
+
+## Architecture
+
+```
+                         Browser (React SPA)
+                 access token in JS memory, refresh token in httpOnly cookie
+                                   │  http://localhost:8200
+                                   ▼
+                    ┌──────────── nginx gateway ────────────┐
+                    │  /          → static SPA (dist)        │
+                    │  /api/*     → least_conn upstream      │
+                    │  /api/ws    → same upstream, upgraded  │
+                    └──────┬──────────────┬──────────────┬───┘
+                           ▼              ▼              ▼
+                       app1:8280      app2:8280      app3:8280      (identical, stateless
+                       node-1         node-2         node-3          except open sockets)
+                           │  ▲           │  ▲           │  ▲
+            SQL ───────────┼──┼───────────┼──┼───────────┼──┼──── PUBLISH / PSUBSCRIBE chitchat:chat:room:*
+                           ▼  │           ▼  │           ▼  │
+                    ┌────────────┐     ┌──────────────────────────┐
+                    │ PostgreSQL │     │ Redis (cache + broker)   │
+                    └────────────┘     └──────────────────────────┘
+```
+
+No node keeps anything another node needs. Every request can land on any node, with no sticky sessions:
+
+- **Users, rooms, members, messages** live in Postgres.
+- **Refresh sessions** live in Postgres (hashed) and are cached in Redis, so a token issued by node-1 refreshes on node-3 and a logout on node-2 revokes it everywhere.
+- **WebSocket tickets** live in Redis, so a ticket from node-1 opens a socket on node-2.
+- **Live messages**: the node that receives a `SEND` saves the message to Postgres, then `PUBLISH`es it to `chitchat:chat:room:<roomId>`. Every node `PSUBSCRIBE`s to `chitchat:chat:room:*` and pushes the event to its own sockets that subscribed to that room.
+
+### Message flow across nodes
+
+```
+alice (socket on node-2)                                   bob (socket on node-3)
+   │ SEND {roomId, content, clientId}                            │
+   ▼                                                             │
+ node-2: check membership (Redis cache → Postgres)               │
+         INSERT message (Postgres)                               │
+         PUBLISH chitchat:chat:room:<id>  ──► Redis ──► node-1, node-2, node-3
+         ACK {clientId, message} → alice                         │
+                                     node-3: local subscribers of <id> ──► MESSAGE → bob
+```
+
+Redis Pub/Sub delivers at most once. A message is always saved before it is published, and on every (re)connect the client reloads the latest page of history and merges by message id. A dropped broadcast is therefore filled in the next time the client reconnects.
+
+## Auth (mirrors qlaundry)
+
+| Token | Where it lives | Lifetime |
+|---|---|---|
+| Access token: JWT, Ed25519, claims `sub` (username), `userId`, `displayName` | JS module variable only; gone on reload | 15 min |
+| Refresh token: 32 random bytes | `refresh_token` cookie, `HttpOnly`, `SameSite=Lax`, `Path=/api/auth`; DB stores only its SHA-256 | 30 days |
+
+- **Login** `POST /api/auth/login` returns `{accessToken}` and sets the cookie. The response body never contains the refresh token.
+- **Reload**: the SPA calls `POST /api/auth/refresh` (cookie only) to get a new access token.
+- **Refresh** reuses a cached access token while it has more than 45 s left. Within 7 days of expiry it **rotates**: it issues a new refresh token and cookie, and the old one keeps working for a 60 s grace period. Concurrent refreshes on different nodes are coordinated in Redis: the first takes a `SET NX` rotation lock, the others get an access token without rotating, and a replay within the grace window gets the same rotated pair.
+- **Frontend**: a single-flight refresh shared by concurrent requests, one retry after a 401, and a session-expired event that logs the user out (`web/src/core/auth`, `web/src/core/http/httpClient.ts`).
+- **WebSocket auth**: browsers can't set headers on a WebSocket, so the SPA first calls `POST /api/ws-ticket` (Bearer) to get a one-time ticket. The ticket is stored in Redis for 30 s and consumed with `GETDEL`, then the SPA connects to `/api/ws?ticket=…`. The handshake also checks `Origin` against `APP_WS_ALLOWED_ORIGINS`.
+- **Authorization**: room membership. Non-members get **404** (not 403) for anything about a room, so room ids can't be probed. Only the owner sees and regenerates the invite code; the owner can't leave their own room.
+
+## Building and running the 3 nodes
+
+### Prerequisites
+
+- Docker Desktop with Compose v2
+- JDK 25 (to build the jar), or run the build inside any JDK 25 container
+- [Bun](https://bun.sh) 1.x (to build the SPA); `npm` works too
+- Your **existing Postgres and Redis containers**, published on the host as `localhost:5432` (user `postgres`, password `12345`) and `localhost:6379` (password `12345`). Compose does not start its own; the nodes reach yours through `host.docker.internal`.
+
+The gateway image is `nginx:alpine` and the app image is `eclipse-temurin:25-jre`. The jar and the SPA are built on the host and copied in, so no JDK or Node image is needed.
+
+Create the database once:
+
+```bash
+docker exec postgres psql -U postgres -c "create database chitchat"
+```
+
+Flyway creates the tables when the first node starts. All Redis keys and Pub/Sub channels are prefixed with `chitchat:`, so chitchat can share a Redis with other apps (Pub/Sub channels ignore the Redis DB index, so a separate DB number alone wouldn't isolate them).
+
+### 1. Build the artifacts
+
+```bash
+./mvnw -B package                      # backend jar → target/chitchat-0.0.1-SNAPSHOT.jar (runs unit tests)
+cd web && bun install && bun run build # SPA → web/dist
+cd ..
+```
+
+On Windows PowerShell use `.\mvnw.cmd -B package`.
+
+### 2. Start the cluster
+
+```bash
+docker compose up -d --build
+docker compose ps                      # wait until app1..app3 show (healthy); first start takes ~1 min
+```
+
+| Service | Host port | Purpose |
+|---|---|---|
+| `gateway` | **8200** | Open http://localhost:8200. SPA + load-balanced API/WebSocket |
+| `app1` / `app2` / `app3` | 8201 / 8202 / 8203 | Each node directly (debugging, smoke test) |
+
+Every host port uses the 82xx range, and inside the containers each node listens on 8280. To point at a different Postgres or Redis, set `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PORT` and `REDIS_PASSWORD` before `docker compose up`, either in the shell or in a `.env` file next to `docker-compose.yml`.
+
+The three nodes run the same image and differ only in `APP_NODE_ID`. Flyway migrations are safe when all three start at once, because Flyway takes a Postgres advisory lock and only one node migrates.
+
+### 3. Check that it works across nodes
+
+**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, checks history, refreshes on a different node than the login, and checks that logout revokes the session everywhere:
+
+```bash
+node scripts/cross-node-check.mjs                            # talks to 8201/8202/8203 directly
+NODES=http://localhost:8200 node scripts/cross-node-check.mjs  # the same, through nginx
+```
+
+**By hand**:
+
+1. Open http://localhost:8200 in a normal window and register `alice`. Create a room and click **Copy invite**.
+2. Open a private/incognito window (separate cookie jar), register `bob`, and paste the invite link, then click **Join room**.
+3. The sidebar shows **Connected to node-N** for each user. Reload until they differ (nginx uses `least_conn`), then chat. Messages appear instantly on both sides.
+4. Each API response carries an `X-Chitchat-Node` header, and the nginx access log shows `node=` per request: `docker compose logs -f gateway`.
+
+**Failover**: `docker compose stop app2`. Clients on node-2 show *Connecting…*, reconnect through nginx to another node within a few seconds, reload any history they missed, and carry on. `docker compose start app2` brings it back.
+
+### Rebuilding after changes
+
+```bash
+./mvnw -B package -DskipTests && docker compose up -d --build app1 app2 app3
+cd web && bun run build && cd .. && docker compose up -d --build gateway
+```
+
+### Stopping
+
+```bash
+docker compose down        # stops the 3 nodes and the gateway; your Postgres and Redis keep running and keep the data
+```
+
+## Running the nodes on 3 separate machines
+
+The compose file runs everything on one host. To spread it across machines, keep exactly one Postgres and one Redis that every node can reach, and run the same app image on each machine:
+
+```
+machine A: postgres, redis, gateway (nginx), app (node-1)
+machine B: app (node-2)
+machine C: app (node-3)
+```
+
+1. Build `chitchat-app:latest` once and push it to a registry, or `docker save` / `docker load` it on each machine.
+2. On every app machine:
+   ```bash
+   docker run -d --name chitchat -p 8280:8280 \
+     -e APP_NODE_ID=node-2 \
+     -e DB_URL=jdbc:postgresql://<machine-A>:5432/chitchat -e DB_PASSWORD=<pw> \
+     -e REDIS_HOST=<machine-A> -e REDIS_PASSWORD=<pw> \
+     -e APP_TOKEN_PRIVATE_KEY=<base64 PKCS#8> -e APP_TOKEN_PUBLIC_KEY=<base64 X.509> \
+     -e APP_WS_ALLOWED_ORIGINS=https://chat.example.com \
+     -e APP_TOKEN_COOKIE_SECURE=true \
+     chitchat-app:latest
+   ```
+   **Every node must share the same key pair**, or a token minted on one node won't verify on another.
+3. In `web/nginx.conf`, point the upstream at the machines (`server 10.0.0.12:8280;` …) and rebuild the gateway.
+4. Firewall Postgres (5432) and Redis (6379) so that only the app machines can reach them.
+
+For Docker Swarm or Kubernetes, the same image and env vars apply. Run 3 replicas behind a service, since no sticky sessions are needed.
+
+## Local development (no Docker for the app)
+
+The app's defaults point at `localhost:5432` (Postgres, `postgres`/`12345`, database `chitchat`) and `localhost:6379` (Redis, password `12345`):
+
+```bash
+docker exec postgres psql -U postgres -c "create database chitchat"   # once, if not done yet
+./mvnw spring-boot:run                        # API on http://localhost:8280/api
+cd web && bun run dev                         # SPA on http://localhost:8273, proxies /api (+ WebSocket) to :8280
+```
+
+To run a second node locally: `SERVER_PORT=8281 APP_NODE_ID=dev-2 ./mvnw spring-boot:run`.
+
+## Configuration
+
+Every setting has a dev default in `src/main/resources/application.yaml`; override it with environment variables:
+
+| Env var | Default | Notes |
+|---|---|---|
+| `APP_NODE_ID` | `local` | Shown in the UI, `X-Chitchat-Node` header, WebSocket `WELCOME` frame |
+| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/chitchat` / `postgres` / `12345` | |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` | `localhost` / `6379` / `12345` | |
+| `APP_TOKEN_PRIVATE_KEY` / `APP_TOKEN_PUBLIC_KEY` | dev key pair | Ed25519, base64 DER. **Replace for any real deployment** (below) |
+| `APP_TOKEN_ACCESS_DURATION` | `900` | seconds |
+| `APP_TOKEN_REFRESH_DURATION` | `2592000` | seconds (30 days) |
+| `APP_TOKEN_ROTATION_BEFORE_EXPIRE` | `604800` | rotate the refresh token in its last 7 days |
+| `APP_TOKEN_COOKIE_SECURE` | `false` | set `true` behind HTTPS |
+| `APP_WS_ALLOWED_ORIGINS` | `http://localhost:8273,http://localhost:8200` | comma-separated origin patterns for the WebSocket handshake |
+| `SERVER_PORT` | `8280` | |
+
+Generate a key pair:
+
+```bash
+openssl genpkey -algorithm ed25519 -out key.pem
+openssl pkey -in key.pem -outform DER | base64 -w0          # APP_TOKEN_PRIVATE_KEY
+openssl pkey -in key.pem -pubout -outform DER | base64 -w0  # APP_TOKEN_PUBLIC_KEY
+```
+
+## API
+
+All paths are under `/api`. Everything except `/auth/*`, `/ws` and `/actuator/health` needs `Authorization: Bearer <accessToken>`. Errors are RFC 9457 problem details (`{status, detail}`).
+
+| Method | Path | Body / query | Result |
+|---|---|---|---|
+| POST | `/auth/register` | `{username, displayName, password}` | 201 `{id, username, displayName}` |
+| POST | `/auth/login` | `{username, password}` | `{accessToken}` + refresh cookie |
+| POST | `/auth/refresh` | refresh cookie | `{accessToken}` (+ rotated cookie) / 401 |
+| POST | `/auth/logout` | refresh cookie | 204, cookie cleared, session deleted |
+| GET | `/rooms` | | `{rooms: [RoomView]}` |
+| POST | `/rooms` | `{name}` | 201 `RoomView` (caller becomes owner + member) |
+| GET | `/rooms/{roomId}` | | `{room: RoomView, members: [...]}` |
+| POST | `/rooms/join` | `{inviteCode}` | `RoomView` (idempotent) |
+| POST | `/rooms/{roomId}/invite` | | `RoomView` with a new code (owner only; old links stop working) |
+| POST | `/rooms/{roomId}/leave` | | 204 (owner gets 409) |
+| GET | `/rooms/{roomId}/messages` | `?before=<messageId>&limit=1..100` | `{messages (oldest→newest), hasMore}` |
+| POST | `/ws-ticket` | | `{ticket, expiresInSeconds}` |
+
+`RoomView` = `{id, name, ownerId, owner, inviteCode (owner only, else null), createdAt}`.
+
+Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, password 8–100, room name 1–60, message 1–2000 characters. Invite codes are 10 Crockford base32 characters (no I/L/O/U).
+
+### WebSocket protocol (`/api/ws?ticket=…`, JSON text frames)
+
+| Client → server | |
+|---|---|
+| `{type:"SUBSCRIBE", roomId}` | start receiving a room's events (members only) |
+| `{type:"UNSUBSCRIBE", roomId}` | |
+| `{type:"SEND", roomId, content, clientId}` | `clientId` is echoed in the `ACK`/`ERROR` |
+| `{type:"PING"}` | keep-alive; the SPA sends one every 25 s (the server drops sockets idle for 90 s) |
+
+| Server → client | |
+|---|---|
+| `WELCOME {nodeId, userId}` | after connect; the client then (re)subscribes and reloads history |
+| `SUBSCRIBED` / `UNSUBSCRIBED {roomId}` | |
+| `ACK {clientId, message}` | your message was stored |
+| `MESSAGE {roomId, message}` | a message in a subscribed room (including your own, from every node) |
+| `MEMBER_JOINED {roomId, member}` / `MEMBER_LEFT {roomId, userId}` | |
+| `ERROR {code, error, clientId?, roomId?}` | `BAD_FRAME`, `INVALID`, `NOT_FOUND`, `FORBIDDEN`, `SERVER_ERROR` |
+| `PONG` | |
+
+## Code layout
+
+The backend follows qlaundry's clean architecture, packaged as layers inside one Maven module (`org.example.chitchat`):
+
+```
+domain/    records + validation (Username, RoomName, InviteCode, MessageContent, ChatEvent…), exceptions
+core/      use cases: XxxUseCase / DefaultXxxUseCase / XxxRequest / XxxResponse / XxxPresenter,
+           ports (UserGateway, RoomGateway, MessageGateway, SessionGateway, CacheHandler, ChatPublisher, TokenProcessor…)
+           auth/{register,login,refresh,logout}  room/{create,list,detail,join,invite,leave,subscribe}
+           message/{send,history}  realtime/{ticket,redeem}
+gateway/   JPA entities/repositories + Jpa*Gateway, RedisCacheHandler, RedisChatPublisher
+web/       controllers, presenters, Spring config (security, use-case wiring), WebSocket handler,
+           ChatSessionRegistry (this node's sockets), RedisChatSubscriber
+```
+
+Use cases are plain POJOs wired in `web/config/UseCaseConfig.java`. Gateways are per aggregate rather than per use case. `RedisChatPublisher` publishes after the surrounding transaction commits (or right away when there is none), so other nodes never see an event before its row is visible.
+
+Redis keys:
+
+| Key | Value | TTL |
+|---|---|---|
+| `chitchat:session:refresh:<sha256>` | session JSON | ≤ 3 h |
+| `chitchat:session:access:<sha256>` | current access token | access lifetime − 45 s |
+| `chitchat:session:rotated:<sha256>` | rotated `{accessToken, refreshToken}` | 60 s |
+| `chitchat:session:rotating:<sha256>` | rotation lock | 30 s |
+| `chitchat:room:member:<roomId>:<userId>` | `1` (positive membership only) | 10 min, deleted on leave |
+| `chitchat:ws:ticket:<ticket>` | principal JSON | 30 s, deleted on use |
+| channel `chitchat:chat:room:<roomId>` | Pub/Sub `ChatEvent` JSON | |
+
+Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session events), `core/http/httpClient.ts`, `core/realtime/chatSocket.ts` (ticket + reconnect with backoff, resubscribe, ping), `features/auth`, `features/rooms` (layout with unread counts, room page, join page).
+
+## Tests
+
+```bash
+./mvnw test                                    # 47 unit tests, every use case (Mockito, no infra needed)
+cd web && bun run build                        # type-check + bundle
+node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster
+```
+
+## Known limits
+
+- A WebSocket stays authenticated for its lifetime. Logging out closes it from the SPA, but a revoked refresh token doesn't close sockets that are already open elsewhere.
+- Every node receives every room's events (pattern subscription) and filters them locally. That is fine at this scale; at much larger scale, subscribe per room or shard channels.
+- Postgres and Redis are single instances, so they are the points of failure. For HA, use managed or replicated Postgres and Redis Sentinel or Cluster. The apps only need the connection settings changed.
+- Login has no rate limiting or CAPTCHA (qlaundry's login challenge was left out on purpose).

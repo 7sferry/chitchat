@@ -1,0 +1,18 @@
+package org.example.chitchat.web.realtime;
+
+/************************
+ * Made by [MR Ferry™]  *
+ * on Desember 2026     *
+ ************************/
+
+public enum OutboundFrameType{
+	WELCOME,
+	SUBSCRIBED,
+	UNSUBSCRIBED,
+	ACK,
+	MESSAGE,
+	MEMBER_JOINED,
+	MEMBER_LEFT,
+	ERROR,
+	PONG
+}

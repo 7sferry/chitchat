@@ -1,0 +1,50 @@
+package org.example.chitchat.gateway.room;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.data.domain.Persistable;
+
+import java.time.Instant;
+
+/************************
+ * Made by [MR Ferry™]  *
+ * on Desember 2026     *
+ ************************/
+
+@Getter
+@Setter
+@EqualsAndHashCode(of = "id")
+@Entity
+@Table(name = "room_members")
+public class RoomMemberJpa implements Persistable<String>{
+	@Id
+	@Column(length = 26)
+	private String id;
+	@Column(name = "room_id", nullable = false, length = 26)
+	private String roomId;
+	@Column(name = "user_id", nullable = false, length = 26)
+	private String userId;
+	@Column(name = "joined_at", nullable = false)
+	private Instant joinedAt;
+	@Transient
+	private boolean fresh = true;
+
+	@Override
+	public boolean isNew(){
+		return fresh;
+	}
+
+	@PostPersist
+	@PostLoad
+	void markPersisted(){
+		fresh = false;
+	}
+}

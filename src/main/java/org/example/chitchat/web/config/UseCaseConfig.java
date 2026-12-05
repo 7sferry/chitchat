@@ -1,0 +1,134 @@
+package org.example.chitchat.web.config;
+
+import org.example.chitchat.core.auth.login.DefaultLoginUseCase;
+import org.example.chitchat.core.auth.login.LoginUseCase;
+import org.example.chitchat.core.auth.logout.DefaultLogoutUseCase;
+import org.example.chitchat.core.auth.logout.LogoutUseCase;
+import org.example.chitchat.core.auth.refresh.DefaultRefreshUseCase;
+import org.example.chitchat.core.auth.refresh.RefreshUseCase;
+import org.example.chitchat.core.auth.register.DefaultRegisterUseCase;
+import org.example.chitchat.core.auth.register.RegisterUseCase;
+import org.example.chitchat.core.message.MessageGateway;
+import org.example.chitchat.core.message.history.DefaultMessageHistoryUseCase;
+import org.example.chitchat.core.message.history.MessageHistoryUseCase;
+import org.example.chitchat.core.message.send.DefaultSendMessageUseCase;
+import org.example.chitchat.core.message.send.SendMessageUseCase;
+import org.example.chitchat.core.realtime.redeem.DefaultRedeemTicketUseCase;
+import org.example.chitchat.core.realtime.redeem.RedeemTicketUseCase;
+import org.example.chitchat.core.realtime.ticket.DefaultIssueTicketUseCase;
+import org.example.chitchat.core.realtime.ticket.IssueTicketUseCase;
+import org.example.chitchat.core.room.InviteCodeIssuer;
+import org.example.chitchat.core.room.RoomGateway;
+import org.example.chitchat.core.room.RoomMembership;
+import org.example.chitchat.core.room.create.CreateRoomUseCase;
+import org.example.chitchat.core.room.create.DefaultCreateRoomUseCase;
+import org.example.chitchat.core.room.detail.DefaultRoomDetailUseCase;
+import org.example.chitchat.core.room.detail.RoomDetailUseCase;
+import org.example.chitchat.core.room.invite.DefaultRegenerateInviteUseCase;
+import org.example.chitchat.core.room.invite.RegenerateInviteUseCase;
+import org.example.chitchat.core.room.join.DefaultJoinRoomUseCase;
+import org.example.chitchat.core.room.join.JoinRoomUseCase;
+import org.example.chitchat.core.room.leave.DefaultLeaveRoomUseCase;
+import org.example.chitchat.core.room.leave.LeaveRoomUseCase;
+import org.example.chitchat.core.room.list.DefaultListRoomsUseCase;
+import org.example.chitchat.core.room.list.ListRoomsUseCase;
+import org.example.chitchat.core.room.subscribe.DefaultSubscribeRoomUseCase;
+import org.example.chitchat.core.room.subscribe.SubscribeRoomUseCase;
+import org.example.chitchat.core.session.SessionCache;
+import org.example.chitchat.core.session.SessionGateway;
+import org.example.chitchat.core.tools.CacheHandler;
+import org.example.chitchat.core.tools.ChatPublisher;
+import org.example.chitchat.core.tools.IdGenerator;
+import org.example.chitchat.core.tools.PasswordTool;
+import org.example.chitchat.core.tools.TokenProcessor;
+import org.example.chitchat.core.user.UserGateway;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/************************
+ * Made by [MR Ferry™]  *
+ * on Desember 2026     *
+ ************************/
+
+@Configuration
+public class UseCaseConfig{
+
+	@Bean
+	RegisterUseCase registerUseCase(UserGateway userGateway, PasswordTool passwordTool, IdGenerator idGenerator){
+		return new DefaultRegisterUseCase(userGateway, passwordTool, idGenerator);
+	}
+
+	@Bean
+	LoginUseCase loginUseCase(UserGateway userGateway, SessionGateway sessionGateway, SessionCache sessionCache,
+	                          PasswordTool passwordTool, TokenProcessor tokenProcessor){
+		return new DefaultLoginUseCase(userGateway, sessionGateway, sessionCache, passwordTool, tokenProcessor);
+	}
+
+	@Bean
+	RefreshUseCase refreshUseCase(UserGateway userGateway, SessionGateway sessionGateway, SessionCache sessionCache,
+	                              CacheHandler cacheHandler, TokenProcessor tokenProcessor){
+		return new DefaultRefreshUseCase(userGateway, sessionGateway, sessionCache, cacheHandler, tokenProcessor);
+	}
+
+	@Bean
+	LogoutUseCase logoutUseCase(SessionGateway sessionGateway, SessionCache sessionCache, TokenProcessor tokenProcessor){
+		return new DefaultLogoutUseCase(sessionGateway, sessionCache, tokenProcessor);
+	}
+
+	@Bean
+	IssueTicketUseCase issueTicketUseCase(CacheHandler cacheHandler, TokenProcessor tokenProcessor, WsProperties properties){
+		return new DefaultIssueTicketUseCase(cacheHandler, tokenProcessor, properties.ticketDurationInSeconds());
+	}
+
+	@Bean
+	RedeemTicketUseCase redeemTicketUseCase(CacheHandler cacheHandler){
+		return new DefaultRedeemTicketUseCase(cacheHandler);
+	}
+
+	@Bean
+	CreateRoomUseCase createRoomUseCase(RoomGateway roomGateway, InviteCodeIssuer inviteCodeIssuer, IdGenerator idGenerator){
+		return new DefaultCreateRoomUseCase(roomGateway, inviteCodeIssuer, idGenerator);
+	}
+
+	@Bean
+	ListRoomsUseCase listRoomsUseCase(RoomGateway roomGateway){
+		return new DefaultListRoomsUseCase(roomGateway);
+	}
+
+	@Bean
+	RoomDetailUseCase roomDetailUseCase(RoomGateway roomGateway, RoomMembership roomMembership){
+		return new DefaultRoomDetailUseCase(roomGateway, roomMembership);
+	}
+
+	@Bean
+	JoinRoomUseCase joinRoomUseCase(RoomGateway roomGateway, ChatPublisher chatPublisher){
+		return new DefaultJoinRoomUseCase(roomGateway, chatPublisher);
+	}
+
+	@Bean
+	RegenerateInviteUseCase regenerateInviteUseCase(RoomGateway roomGateway, RoomMembership roomMembership,
+	                                                InviteCodeIssuer inviteCodeIssuer){
+		return new DefaultRegenerateInviteUseCase(roomGateway, roomMembership, inviteCodeIssuer);
+	}
+
+	@Bean
+	LeaveRoomUseCase leaveRoomUseCase(RoomGateway roomGateway, RoomMembership roomMembership, ChatPublisher chatPublisher){
+		return new DefaultLeaveRoomUseCase(roomGateway, roomMembership, chatPublisher);
+	}
+
+	@Bean
+	SubscribeRoomUseCase subscribeRoomUseCase(RoomMembership roomMembership){
+		return new DefaultSubscribeRoomUseCase(roomMembership);
+	}
+
+	@Bean
+	SendMessageUseCase sendMessageUseCase(MessageGateway messageGateway, RoomMembership roomMembership,
+	                                      ChatPublisher chatPublisher, IdGenerator idGenerator){
+		return new DefaultSendMessageUseCase(messageGateway, roomMembership, chatPublisher, idGenerator);
+	}
+
+	@Bean
+	MessageHistoryUseCase messageHistoryUseCase(MessageGateway messageGateway, RoomMembership roomMembership){
+		return new DefaultMessageHistoryUseCase(messageGateway, roomMembership);
+	}
+}

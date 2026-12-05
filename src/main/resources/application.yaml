@@ -1,0 +1,57 @@
+# Made by [MR Ferry™] on Desember 2026
+
+spring:
+  application:
+    name: chitchat
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/chitchat}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:12345}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:12345}
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: ${SERVER_PORT:8280}
+  servlet:
+    context-path: /api
+  forward-headers-strategy: native
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+app:
+  node-id: ${APP_NODE_ID:local}
+  token:
+    private-key: ${APP_TOKEN_PRIVATE_KEY:MC4CAQAwBQYDK2VwBCIEILoGJHzw+QUp3jzThrx0Mxl2KcloTh5UjiNOAo0iwbrY}
+    public-key: ${APP_TOKEN_PUBLIC_KEY:MCowBQYDK2VwAyEAFTPiQV8gNxchWPZZZQgHy29lrS+2MSGuFDM1Rr1KEjo=}
+    access-duration-in-seconds: ${APP_TOKEN_ACCESS_DURATION:900}
+    refresh-duration-in-seconds: ${APP_TOKEN_REFRESH_DURATION:2592000}
+    rotation-duration-before-expire-in-seconds: ${APP_TOKEN_ROTATION_BEFORE_EXPIRE:604800}
+    cookie-path: /api/auth
+    cookie-secure: ${APP_TOKEN_COOKIE_SECURE:false}
+  ws:
+    allowed-origins: ${APP_WS_ALLOWED_ORIGINS:http://localhost:8273,http://localhost:8200}
+    ticket-duration-in-seconds: 30
