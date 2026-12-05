@@ -27,12 +27,18 @@ A group chat app: users register, log in, create rooms, share an invite link, an
                            ▼              ▼              ▼
                        app1:8280      app2:8280      app3:8280      (identical, stateless
                        node-1         node-2         node-3          except open sockets)
-                           │  ▲           │  ▲           │  ▲
-            SQL ───────────┼──┼───────────┼──┼───────────┼──┼──── PUBLISH / PSUBSCRIBE chitchat:chat:room:*
-                           ▼  │           ▼  │           ▼  │
-                    ┌────────────┐     ┌──────────────────────────┐
-                    │ PostgreSQL │     │ Redis (cache + broker)   │
-                    └────────────┘     └──────────────────────────┘
+                           │              │              │
+                           └──────────────┼──────────────┘
+                     every node talks to BOTH stores (nothing is pinned to a node)
+                         ┌────────────────┴─────────────────┐
+                         ▼                                  ▼
+                  ┌──────────────┐              ┌──────────────────────────────────┐
+                  │  PostgreSQL  │              │ Redis                            │
+                  │ users, rooms,│              │ cache: sessions, tickets, members│
+                  │ members, msgs│              │ broker: PUBLISH / PSUBSCRIBE     │
+                  └──────────────┘              │   chitchat:chat:room:*           │
+                                                └──────────────────────────────────┘
+           your existing `postgres` and `redis` containers, reached via host.docker.internal
 ```
 
 No node keeps anything another node needs. Every request can land on any node, with no sticky sessions:
@@ -55,7 +61,16 @@ alice (socket on node-2)                                   bob (socket on node-3
                                      node-3: local subscribers of <id> ──► MESSAGE → bob
 ```
 
+The sending node gets its own event back from Redis like every other node, so local and remote sockets go through the same delivery path. The full walkthrough (ticket handshake, subscriptions, `clientId` and `ACK`, how the UI merges frames, reconnects, scaling options) is in [docs/websocket.md](docs/websocket.md).
+
 Redis Pub/Sub delivers at most once. A message is always saved before it is published, and on every (re)connect the client reloads the latest page of history and merges by message id. A dropped broadcast is therefore filled in the next time the client reconnects.
+
+## Chat features
+
+- **Join and leave notices**: joining through an invite link or leaving a room writes a `JOINED` / `LEFT` message into the room, so "Alice joined the room" shows live and stays in the history.
+- **History paging**: opening a room loads the latest 50 messages. Scrolling near the top loads the 50 before the oldest one shown, keeping the scroll position, until the start of the conversation.
+- **Typing**: while you type, the SPA sends `TYPING` at most every 3 s. Others see "Alice is typing…" for 5 s after the last one, or until her message arrives. Nothing is stored.
+- **Sent and read**: your own messages show `✓` once stored. Each member has a read cursor (the newest message id they have seen, stored in `room_members.last_read_message_id`). It only moves forward, and every change is broadcast as `READ`. A message shows `✓✓` once someone has read it, highlighted when every other member has, and your latest message says who has seen it. The SPA reports a read only while the tab is visible and scrolled to the bottom.
 
 ## Auth (mirrors qlaundry)
 
@@ -118,7 +133,7 @@ The three nodes run the same image and differ only in `APP_NODE_ID`. Flyway migr
 
 ### 3. Check that it works across nodes
 
-**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, checks history, refreshes on a different node than the login, and checks that logout revokes the session everywhere:
+**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, resends a message to check it isn't stored twice, checks join and leave notices, typing and read receipts across nodes, checks history and paging, refreshes on a different node than the login, and checks that logout revokes the session everywhere:
 
 ```bash
 node scripts/cross-node-check.mjs                            # talks to 8201/8202/8203 directly
@@ -149,13 +164,16 @@ docker compose down        # stops the 3 nodes and the gateway; your Postgres an
 
 ## Running the nodes on 3 separate machines
 
-The compose file runs everything on one host. To spread it across machines, keep exactly one Postgres and one Redis that every node can reach, and run the same app image on each machine:
+The compose file runs everything on one host. To spread it across machines, keep exactly one Postgres and one Redis that **every** node can reach, and run the same app image on each machine. Where the databases live doesn't matter to the nodes. For example, with a fourth machine for the shared services:
 
 ```
-machine A: postgres, redis, gateway (nginx), app (node-1)
-machine B: app (node-2)
-machine C: app (node-3)
+machine D: postgres, redis, gateway (nginx)      ← shared by all nodes
+machine A: app (node-1) ─┐
+machine B: app (node-2) ─┼─► all point DB_URL / REDIS_HOST at machine D
+machine C: app (node-3) ─┘
 ```
+
+With only three machines you can put the shared services on one of them (say machine A, next to node-1). Node-1 still has no special role: it reaches them over the network like node-2 and node-3.
 
 1. Build `chitchat-app:latest` once and push it to a registry, or `docker save` / `docker load` it on each machine.
 2. On every app machine:
@@ -224,11 +242,11 @@ All paths are under `/api`. Everything except `/auth/*`, `/ws` and `/actuator/he
 | POST | `/auth/logout` | refresh cookie | 204, cookie cleared, session deleted |
 | GET | `/rooms` | | `{rooms: [RoomView]}` |
 | POST | `/rooms` | `{name}` | 201 `RoomView` (caller becomes owner + member) |
-| GET | `/rooms/{roomId}` | | `{room: RoomView, members: [...]}` |
-| POST | `/rooms/join` | `{inviteCode}` | `RoomView` (idempotent) |
+| GET | `/rooms/{roomId}` | | `{room: RoomView, members: [{userId, username, displayName, joinedAt, lastReadMessageId}]}` |
+| POST | `/rooms/join` | `{inviteCode}` | `RoomView` (idempotent; a first join writes a `JOINED` message) |
 | POST | `/rooms/{roomId}/invite` | | `RoomView` with a new code (owner only; old links stop working) |
-| POST | `/rooms/{roomId}/leave` | | 204 (owner gets 409) |
-| GET | `/rooms/{roomId}/messages` | `?before=<messageId>&limit=1..100` | `{messages (oldest→newest), hasMore}` |
+| POST | `/rooms/{roomId}/leave` | | 204, writes a `LEFT` message (owner gets 409) |
+| GET | `/rooms/{roomId}/messages` | `?before=<messageId>&limit=1..100` (default 50) | `{messages (oldest→newest), hasMore}` |
 | POST | `/ws-ticket` | | `{ticket, expiresInSeconds}` |
 
 `RoomView` = `{id, name, ownerId, owner, inviteCode (owner only, else null), createdAt}`.
@@ -241,7 +259,9 @@ Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, pass
 |---|---|
 | `{type:"SUBSCRIBE", roomId}` | start receiving a room's events (members only) |
 | `{type:"UNSUBSCRIBE", roomId}` | |
-| `{type:"SEND", roomId, content, clientId}` | `clientId` is echoed in the `ACK`/`ERROR` |
+| `{type:"SEND", roomId, content, clientId}` | `clientId` (`[A-Za-z0-9_-]{1,64}`, the SPA uses a UUID) is stored with the message and makes `SEND` idempotent: resending the same one returns the stored message in the `ACK` instead of creating a duplicate |
+| `{type:"TYPING", roomId}` | "I'm typing"; broadcast to the room, not stored (members only) |
+| `{type:"READ", roomId, messageId}` | move your read cursor forward to `messageId` (must be in that room); an older id is ignored |
 | `{type:"PING"}` | keep-alive; the SPA sends one every 25 s (the server drops sockets idle for 90 s) |
 
 | Server → client | |
@@ -250,9 +270,13 @@ Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, pass
 | `SUBSCRIBED` / `UNSUBSCRIBED {roomId}` | |
 | `ACK {clientId, message}` | your message was stored |
 | `MESSAGE {roomId, message}` | a message in a subscribed room (including your own, from every node) |
-| `MEMBER_JOINED {roomId, member}` / `MEMBER_LEFT {roomId, userId}` | |
-| `ERROR {code, error, clientId?, roomId?}` | `BAD_FRAME`, `INVALID`, `NOT_FOUND`, `FORBIDDEN`, `SERVER_ERROR` |
+| `MEMBER_JOINED {roomId, member, message}` / `MEMBER_LEFT {roomId, userId, message}` | `message` is the stored `JOINED` / `LEFT` notice |
+| `TYPING {roomId, userId}` | a member is typing (your own come back too; the SPA ignores them) |
+| `READ {roomId, userId, messageId}` | a member's read cursor moved forward |
+| `ERROR {code, error, clientId?, roomId?}` | `BAD_FRAME`, `INVALID`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT`, `SERVER_ERROR` |
 | `PONG` | |
+
+Every message (`ACK`, `MESSAGE`, member events, history) is `{id, roomId, senderId, senderUsername, senderDisplayName, content, createdAt, clientId, kind}`, where `kind` is `TEXT`, `JOINED` or `LEFT` (notices have empty `content` and their sender is the member who joined or left). The full walkthrough is in [docs/websocket.md](docs/websocket.md).
 
 ## Code layout
 
@@ -263,7 +287,7 @@ domain/    records + validation (Username, RoomName, InviteCode, MessageContent,
 core/      use cases: XxxUseCase / DefaultXxxUseCase / XxxRequest / XxxResponse / XxxPresenter,
            ports (UserGateway, RoomGateway, MessageGateway, SessionGateway, CacheHandler, ChatPublisher, TokenProcessor…)
            auth/{register,login,refresh,logout}  room/{create,list,detail,join,invite,leave,subscribe}
-           message/{send,history}  realtime/{ticket,redeem}
+           message/{send,history,typing,read}  realtime/{ticket,redeem}
 gateway/   JPA entities/repositories + Jpa*Gateway, RedisCacheHandler, RedisChatPublisher
 web/       controllers, presenters, Spring config (security, use-case wiring), WebSocket handler,
            ChatSessionRegistry (this node's sockets), RedisChatSubscriber
@@ -288,14 +312,15 @@ Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session e
 ## Tests
 
 ```bash
-./mvnw test                                    # 47 unit tests, every use case (Mockito, no infra needed)
+./mvnw test                                    # 60 unit tests, every use case (Mockito, no infra needed)
 cd web && bun run build                        # type-check + bundle
-node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster
+node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster (27 checks)
 ```
 
 ## Known limits
 
-- A WebSocket stays authenticated for its lifetime. Logging out closes it from the SPA, but a revoked refresh token doesn't close sockets that are already open elsewhere.
-- Every node receives every room's events (pattern subscription) and filters them locally. That is fine at this scale; at much larger scale, subscribe per room or shard channels.
+- A WebSocket stays authenticated for its lifetime. Logging out closes it from the SPA, but a revoked refresh token doesn't close sockets that are already open elsewhere, and REST still accepts the unexpired access token for up to 15 min (stateless JWT, as in qlaundry). See [Socket auth lifetime](docs/websocket.md#socket-auth-lifetime).
+- Every node receives every room's events (one pattern subscription) and drops the ones no local socket watches. That is fine for 3 nodes; for many nodes, see [scaling options](docs/websocket.md#why-every-node-gets-every-event-and-how-to-scale-past-it).
+- Unconfirmed messages are resent after a reconnect, but only while their room stays open. Switching rooms or reloading before confirmation drops a bubble the server never received ([details](docs/websocket.md#known-gaps)).
 - Postgres and Redis are single instances, so they are the points of failure. For HA, use managed or replicated Postgres and Redis Sentinel or Cluster. The apps only need the connection settings changed.
 - Login has no rate limiting or CAPTCHA (qlaundry's login challenge was left out on purpose).

@@ -13,6 +13,8 @@ public enum OutboundFrameType{
 	MESSAGE,
 	MEMBER_JOINED,
 	MEMBER_LEFT,
+	TYPING,
+	READ,
 	ERROR,
 	PONG
 }

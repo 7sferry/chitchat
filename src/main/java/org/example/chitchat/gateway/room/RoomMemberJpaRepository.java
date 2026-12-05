@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,11 +21,31 @@ public interface RoomMemberJpaRepository extends JpaRepository<RoomMemberJpa, St
 
 	@Transactional
 	@Modifying
+	@Query(value = """
+			insert into room_members (id, room_id, user_id, joined_at)
+			values (:id, :roomId, :userId, :joinedAt)
+			on conflict (room_id, user_id) do nothing
+			""", nativeQuery = true)
+	int insertIfAbsent(@Param("id") String id, @Param("roomId") String roomId, @Param("userId") String userId,
+	                   @Param("joinedAt") Instant joinedAt);
+
+	@Transactional
+	@Modifying
+	@Query(value = """
+			update room_members set last_read_message_id = :messageId
+			where room_id = :roomId and user_id = :userId
+				and (last_read_message_id is null or last_read_message_id < :messageId)
+			""", nativeQuery = true)
+	int markRead(@Param("roomId") String roomId, @Param("userId") String userId, @Param("messageId") String messageId);
+
+	@Transactional
+	@Modifying
 	@Query("delete from RoomMemberJpa m where m.roomId = :roomId and m.userId = :userId")
 	int deleteMember(@Param("roomId") String roomId, @Param("userId") String userId);
 
 	@Query("""
-			select new org.example.chitchat.domain.room.RoomMember(u.id, u.username, u.displayName, m.joinedAt)
+			select new org.example.chitchat.domain.room.RoomMember(u.id, u.username, u.displayName, m.joinedAt,
+				m.lastReadMessageId)
 			from RoomMemberJpa m join UserJpa u on u.id = m.userId
 			where m.roomId = :roomId
 			order by m.joinedAt
@@ -32,7 +53,8 @@ public interface RoomMemberJpaRepository extends JpaRepository<RoomMemberJpa, St
 	List<RoomMember> findMembers(@Param("roomId") String roomId);
 
 	@Query("""
-			select new org.example.chitchat.domain.room.RoomMember(u.id, u.username, u.displayName, m.joinedAt)
+			select new org.example.chitchat.domain.room.RoomMember(u.id, u.username, u.displayName, m.joinedAt,
+				m.lastReadMessageId)
 			from RoomMemberJpa m join UserJpa u on u.id = m.userId
 			where m.roomId = :roomId and m.userId = :userId
 			""")

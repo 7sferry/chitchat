@@ -7,5 +7,5 @@ import java.time.Instant;
  * on Desember 2026     *
  ************************/
 
-public record RoomMember(String userId, String username, String displayName, Instant joinedAt){
+public record RoomMember(String userId, String username, String displayName, Instant joinedAt, String lastReadMessageId){
 }

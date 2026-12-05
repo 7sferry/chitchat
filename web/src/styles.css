@@ -314,10 +314,17 @@ input:focus, textarea:focus {
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
+	overflow-anchor: none;
 }
 
-.load-older {
+.system {
 	align-self: center;
+	font-size: 12px;
+	color: var(--muted);
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding: 2px 10px;
 }
 
 .message {
@@ -361,6 +368,20 @@ input:focus, textarea:focus {
 .meta {
 	font-size: 11px;
 	color: var(--muted);
+}
+
+.ticks {
+	letter-spacing: -2px;
+}
+
+.ticks.read {
+	color: var(--accent-text);
+}
+
+.typing {
+	min-height: 22px;
+	padding: 2px 20px;
+	font-style: italic;
 }
 
 .composer {

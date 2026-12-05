@@ -3,6 +3,7 @@ package org.example.chitchat.core.message.history;
 import org.example.chitchat.core.message.MessageGateway;
 import org.example.chitchat.core.room.RoomMembership;
 import org.example.chitchat.domain.message.ChatMessage;
+import org.example.chitchat.domain.message.MessageKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -39,9 +40,9 @@ class DefaultMessageHistoryUseCaseTest{
 	@Test
 	void returnsTheLatestPageOldestFirstAndFlagsMore(){
 		MessageHistoryPresenter presenter = mock(MessageHistoryPresenter.class);
-		ChatMessage third = new ChatMessage("03", "r-x", "u", "u", "U", "tiga", Instant.now());
-		ChatMessage second = new ChatMessage("02", "r-x", "u", "u", "U", "dua", Instant.now());
-		ChatMessage first = new ChatMessage("01", "r-x", "u", "u", "U", "satu", Instant.now());
+		ChatMessage third = new ChatMessage("03", "r-x", "u", "u", "U", "tiga", Instant.now(), "c-03", MessageKind.TEXT);
+		ChatMessage second = new ChatMessage("02", "r-x", "u", "u", "U", "dua", Instant.now(), "c-02", MessageKind.TEXT);
+		ChatMessage first = new ChatMessage("01", "r-x", "u", "u", "U", "satu", Instant.now(), "c-01", MessageKind.TEXT);
 		given(messageGateway.findLatest("r-x", 3)).willReturn(List.of(third, second, first));
 
 		useCase.execute(new MessageHistoryRequest("01JUSER", "r-x", null, 2), presenter);
@@ -57,7 +58,7 @@ class DefaultMessageHistoryUseCaseTest{
 	@Test
 	void pagesBackwardsFromACursorAndClampsTheLimit(){
 		MessageHistoryPresenter presenter = mock(MessageHistoryPresenter.class);
-		ChatMessage older = new ChatMessage("05", "r-y", "u", "u", "U", "lama", Instant.now());
+		ChatMessage older = new ChatMessage("05", "r-y", "u", "u", "U", "lama", Instant.now(), "c-05", MessageKind.TEXT);
 		given(messageGateway.findBefore("r-y", "09", DefaultMessageHistoryUseCase.MAX_LIMIT + 1)).willReturn(List.of(older));
 
 		useCase.execute(new MessageHistoryRequest("01JUSER", "r-y", "09", 5000), presenter);

@@ -2,6 +2,8 @@ package org.example.chitchat.gateway.message;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
@@ -10,6 +12,7 @@ import jakarta.persistence.Transient;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
+import org.example.chitchat.domain.message.MessageKind;
 import org.springframework.data.domain.Persistable;
 
 import java.time.Instant;
@@ -34,6 +37,11 @@ public class MessageJpa implements Persistable<String>{
 	private String senderId;
 	@Column(nullable = false, length = 2000)
 	private String content;
+	@Column(name = "client_id", nullable = false, length = 64)
+	private String clientId;
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 10)
+	private MessageKind kind;
 	@Column(name = "created_at", nullable = false, updatable = false)
 	private Instant createdAt;
 	@Transient

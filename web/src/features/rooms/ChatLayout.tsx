@@ -39,7 +39,8 @@ export function ChatLayout() {
 	}, []);
 
 	useEffect(() => chatSocket.onFrame((frame) => {
-		if (frame.type === 'MESSAGE' && frame.roomId !== activeRoomId && frame.message.senderId !== user?.userId) {
+		if (frame.type === 'MESSAGE' && frame.message.kind === 'TEXT' && frame.roomId !== activeRoomId
+				&& frame.message.senderId !== user?.userId) {
 			setUnread((current) => ({...current, [frame.roomId]: (current[frame.roomId] ?? 0) + 1}));
 		}
 		if (frame.type === 'MEMBER_LEFT' && frame.userId === user?.userId) {

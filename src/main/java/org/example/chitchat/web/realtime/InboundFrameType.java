@@ -9,5 +9,7 @@ public enum InboundFrameType{
 	SUBSCRIBE,
 	UNSUBSCRIBE,
 	SEND,
+	TYPING,
+	READ,
 	PING
 }

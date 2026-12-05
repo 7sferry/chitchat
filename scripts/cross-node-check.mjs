@@ -117,8 +117,48 @@ async function main() {
 	const aliceGot = await aliceSocket.waitFor((f) => f.type === 'MESSAGE' && f.message.id === bobAck.message.id);
 	check(!!aliceGot, `alice on ${aliceSocket.nodeId} receives bob's reply sent via ${bobSocket.nodeId}`);
 
-	const history = await call(nodeA, `/rooms/${roomId}/messages`, {token: alice.token});
-	check(history.body?.messages?.length === 2, `history on ${history.node} has both messages`);
+	aliceSocket.send({type: 'SEND', roomId, content: `hello from ${aliceSocket.nodeId}`, clientId: 'a1'});
+	const resent = await aliceSocket.waitFor((f) => f.type === 'ACK' && f.clientId === 'a1' && f !== ack);
+	check(resent.message.id === ack.message.id, 'resending the same clientId returns the stored message instead of a new one');
+
+	const carol = await signUp(nodeB, `carol_${suffix}`);
+	const carolJoined = await call(nodeC, '/rooms/join', {method: 'POST', token: carol.token, body: {inviteCode: created.body.inviteCode}});
+	const joinedFrame = await aliceSocket.waitFor((f) => f.type === 'MEMBER_JOINED' && f.member.username === carol.username);
+	check(joinedFrame.message?.kind === 'JOINED',
+			`alice on ${aliceSocket.nodeId} gets carol's join (made on ${carolJoined.node}) with a JOINED message`);
+
+	const bobId = bobAck.message.senderId;
+	bobSocket.send({type: 'TYPING', roomId});
+	const typing = await aliceSocket.waitFor((f) => f.type === 'TYPING' && f.userId === bobId);
+	check(!!typing, `alice on ${aliceSocket.nodeId} sees bob typing on ${bobSocket.nodeId}`);
+
+	bobSocket.send({type: 'READ', roomId, messageId: ack.message.id});
+	const read = await aliceSocket.waitFor((f) => f.type === 'READ' && f.userId === bobId);
+	check(read.messageId === ack.message.id, `alice on ${aliceSocket.nodeId} sees that bob read her message`);
+	const firstPage = await call(nodeA, `/rooms/${roomId}/messages`, {token: alice.token});
+	bobSocket.send({type: 'READ', roomId, messageId: firstPage.body.messages[0].id});
+	await new Promise((done) => setTimeout(done, 500));
+	const detail = await call(nodeB, `/rooms/${roomId}`, {token: alice.token});
+	const bobMember = detail.body?.members?.find((m) => m.userId === bobId);
+	check(bobMember?.lastReadMessageId === ack.message.id,
+			`room detail on ${detail.node} keeps bob's read cursor and an older READ doesn't move it back`);
+
+	const history = firstPage.body?.messages ?? [];
+	const texts = history.filter((m) => m.kind === 'TEXT');
+	check(texts.length === 2, `history on ${firstPage.node} has both messages and no duplicate`);
+	check(texts[0]?.clientId === 'a1', 'history returns the clientId so a client can confirm its own messages');
+	check(history.filter((m) => m.kind === 'JOINED').length === 2, "history has bob's and carol's JOINED messages");
+
+	const newest = await call(nodeC, `/rooms/${roomId}/messages?limit=2`, {token: alice.token});
+	const older = await call(nodeA, `/rooms/${roomId}/messages?limit=2&before=${newest.body.messages[0].id}`, {token: alice.token});
+	check(newest.body.hasMore && !older.body.hasMore
+			&& [...older.body.messages, ...newest.body.messages].map((m) => m.id).join() === history.map((m) => m.id).join(),
+			'paging back with before= returns the older page and stops at the start');
+
+	const left = await call(nodeA, `/rooms/${roomId}/leave`, {method: 'POST', token: carol.token});
+	const leftFrame = await bobSocket.waitFor((f) => f.type === 'MEMBER_LEFT' && f.message?.senderUsername === carol.username);
+	check(left.status === 204 && leftFrame.message.kind === 'LEFT',
+			`bob on ${bobSocket.nodeId} gets carol's leave (made on ${left.node}) with a LEFT message`);
 
 	const refreshed = await call(nodeC, '/auth/refresh', {method: 'POST', cookie: alice.cookie});
 	check(refreshed.status === 200 && !!refreshed.body?.accessToken,

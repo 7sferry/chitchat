@@ -11,7 +11,7 @@ import java.security.SecureRandom;
  ************************/
 
 public class SecureInviteCodeGenerator implements InviteCodeGenerator{
-	private final SecureRandom random = new SecureRandom();
+	private static final SecureRandom random = new SecureRandom();
 
 	@Override
 	public String generate(){

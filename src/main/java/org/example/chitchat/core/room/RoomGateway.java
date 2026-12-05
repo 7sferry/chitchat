@@ -32,4 +32,6 @@ public interface RoomGateway{
 	List<RoomMember> findMembers(String roomId);
 
 	Optional<RoomMember> findMember(String roomId, String userId);
+
+	boolean markRead(String roomId, String userId, String messageId);
 }

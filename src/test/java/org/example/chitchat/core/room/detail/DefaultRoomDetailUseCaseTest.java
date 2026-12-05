@@ -43,7 +43,7 @@ class DefaultRoomDetailUseCaseTest{
 	@Test
 	void returnsTheRoomWithItsMembers(){
 		RoomDetailPresenter presenter = mock(RoomDetailPresenter.class);
-		RoomMember kiki = new RoomMember("01JKIKI", "kiki", "Kiki", Instant.now());
+		RoomMember kiki = new RoomMember("01JKIKI", "kiki", "Kiki", Instant.now(), null);
 		given(roomGateway.findById("r-band")).willReturn(Optional.of(new Room("r-band", "Band", "01JKIKI", "BANDBAND23", Instant.now())));
 		given(roomGateway.findMembers("r-band")).willReturn(List.of(kiki));
 

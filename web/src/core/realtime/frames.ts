@@ -3,6 +3,8 @@
  * on Desember 2026     *
  ************************/
 
+export type MessageKind = 'TEXT' | 'JOINED' | 'LEFT';
+
 export interface ChatMessage {
 	id: string;
 	roomId: string;
@@ -11,6 +13,8 @@ export interface ChatMessage {
 	senderDisplayName: string;
 	content: string;
 	createdAt: string;
+	clientId: string;
+	kind: MessageKind;
 }
 
 export interface RoomMember {
@@ -18,6 +22,7 @@ export interface RoomMember {
 	username: string;
 	displayName: string;
 	joinedAt: string;
+	lastReadMessageId: string | null;
 }
 
 export type ServerFrame =
@@ -26,8 +31,10 @@ export type ServerFrame =
 		| {type: 'UNSUBSCRIBED'; roomId: string}
 		| {type: 'ACK'; roomId: string; clientId: string; message: ChatMessage}
 		| {type: 'MESSAGE'; roomId: string; message: ChatMessage; userId: string}
-		| {type: 'MEMBER_JOINED'; roomId: string; member: RoomMember; userId: string}
-		| {type: 'MEMBER_LEFT'; roomId: string; userId: string}
+		| {type: 'MEMBER_JOINED'; roomId: string; member: RoomMember; message: ChatMessage; userId: string}
+		| {type: 'MEMBER_LEFT'; roomId: string; message: ChatMessage; userId: string}
+		| {type: 'TYPING'; roomId: string; userId: string}
+		| {type: 'READ'; roomId: string; userId: string; messageId: string}
 		| {type: 'ERROR'; roomId?: string; clientId?: string; code: string; error: string}
 		| {type: 'PONG'};
 
@@ -35,4 +42,6 @@ export type ClientFrame =
 		| {type: 'SUBSCRIBE'; roomId: string}
 		| {type: 'UNSUBSCRIBE'; roomId: string}
 		| {type: 'SEND'; roomId: string; content: string; clientId: string}
+		| {type: 'TYPING'; roomId: string}
+		| {type: 'READ'; roomId: string; messageId: string}
 		| {type: 'PING'};

@@ -66,17 +66,7 @@ public class JpaRoomGateway implements RoomGateway{
 
 	@Override
 	public boolean addMember(String roomId, String userId, Instant joinedAt){
-		RoomMemberJpa entity = new RoomMemberJpa();
-		entity.setId(idGenerator.generateId());
-		entity.setRoomId(roomId);
-		entity.setUserId(userId);
-		entity.setJoinedAt(joinedAt);
-		try{
-			memberRepository.saveAndFlush(entity);
-			return true;
-		} catch(DataIntegrityViolationException e){
-			return false;
-		}
+		return memberRepository.insertIfAbsent(idGenerator.generateId(), roomId, userId, joinedAt) == 1;
 	}
 
 	@Override
@@ -97,6 +87,11 @@ public class JpaRoomGateway implements RoomGateway{
 	@Override
 	public Optional<RoomMember> findMember(String roomId, String userId){
 		return memberRepository.findMember(roomId, userId);
+	}
+
+	@Override
+	public boolean markRead(String roomId, String userId, String messageId){
+		return memberRepository.markRead(roomId, userId, messageId) == 1;
 	}
 
 	private static Room construct(RoomJpa entity){

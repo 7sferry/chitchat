@@ -5,6 +5,7 @@ import org.example.chitchat.core.realtime.redeem.RedeemTicketPresenter;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketRequest;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketUseCase;
 import org.example.chitchat.domain.session.AuthPrincipal;
+import org.jspecify.annotations.NonNull;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -29,8 +30,8 @@ public class TicketHandshakeInterceptor implements HandshakeInterceptor{
 	private final RedeemTicketUseCase redeemTicketUseCase;
 
 	@Override
-	public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler,
-	                               Map<String, Object> attributes){
+	public boolean beforeHandshake(ServerHttpRequest request, @NonNull ServerHttpResponse response, @NonNull WebSocketHandler wsHandler,
+	                               @NonNull Map<String, Object> attributes){
 		String ticket = UriComponentsBuilder.fromUri(request.getURI()).build().getQueryParams().getFirst(TICKET_PARAM);
 		HandshakePresenter presenter = new HandshakePresenter();
 		redeemTicketUseCase.execute(new RedeemTicketRequest(ticket), presenter);
@@ -43,7 +44,7 @@ public class TicketHandshakeInterceptor implements HandshakeInterceptor{
 	}
 
 	@Override
-	public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler,
+	public void afterHandshake(@NonNull ServerHttpRequest request, @NonNull ServerHttpResponse response, @NonNull WebSocketHandler wsHandler,
 	                           Exception exception){
 	}
 

@@ -7,5 +7,5 @@ import org.example.chitchat.domain.session.AuthPrincipal;
  * on Desember 2026     *
  ************************/
 
-public record SendMessageRequest(AuthPrincipal sender, String roomId, String content){
+public record SendMessageRequest(AuthPrincipal sender, String roomId, String content, String clientId){
 }

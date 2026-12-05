@@ -11,8 +11,12 @@ import org.example.chitchat.core.auth.register.RegisterUseCase;
 import org.example.chitchat.core.message.MessageGateway;
 import org.example.chitchat.core.message.history.DefaultMessageHistoryUseCase;
 import org.example.chitchat.core.message.history.MessageHistoryUseCase;
+import org.example.chitchat.core.message.read.DefaultMarkReadUseCase;
+import org.example.chitchat.core.message.read.MarkReadUseCase;
 import org.example.chitchat.core.message.send.DefaultSendMessageUseCase;
 import org.example.chitchat.core.message.send.SendMessageUseCase;
+import org.example.chitchat.core.message.typing.DefaultTypingUseCase;
+import org.example.chitchat.core.message.typing.TypingUseCase;
 import org.example.chitchat.core.realtime.redeem.DefaultRedeemTicketUseCase;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketUseCase;
 import org.example.chitchat.core.realtime.ticket.DefaultIssueTicketUseCase;
@@ -101,8 +105,9 @@ public class UseCaseConfig{
 	}
 
 	@Bean
-	JoinRoomUseCase joinRoomUseCase(RoomGateway roomGateway, ChatPublisher chatPublisher){
-		return new DefaultJoinRoomUseCase(roomGateway, chatPublisher);
+	JoinRoomUseCase joinRoomUseCase(RoomGateway roomGateway, MessageGateway messageGateway, ChatPublisher chatPublisher,
+	                                IdGenerator idGenerator){
+		return new DefaultJoinRoomUseCase(roomGateway, messageGateway, chatPublisher, idGenerator);
 	}
 
 	@Bean
@@ -112,8 +117,9 @@ public class UseCaseConfig{
 	}
 
 	@Bean
-	LeaveRoomUseCase leaveRoomUseCase(RoomGateway roomGateway, RoomMembership roomMembership, ChatPublisher chatPublisher){
-		return new DefaultLeaveRoomUseCase(roomGateway, roomMembership, chatPublisher);
+	LeaveRoomUseCase leaveRoomUseCase(RoomGateway roomGateway, RoomMembership roomMembership, MessageGateway messageGateway,
+	                                  ChatPublisher chatPublisher, IdGenerator idGenerator){
+		return new DefaultLeaveRoomUseCase(roomGateway, roomMembership, messageGateway, chatPublisher, idGenerator);
 	}
 
 	@Bean
@@ -125,6 +131,17 @@ public class UseCaseConfig{
 	SendMessageUseCase sendMessageUseCase(MessageGateway messageGateway, RoomMembership roomMembership,
 	                                      ChatPublisher chatPublisher, IdGenerator idGenerator){
 		return new DefaultSendMessageUseCase(messageGateway, roomMembership, chatPublisher, idGenerator);
+	}
+
+	@Bean
+	TypingUseCase typingUseCase(RoomMembership roomMembership, ChatPublisher chatPublisher){
+		return new DefaultTypingUseCase(roomMembership, chatPublisher);
+	}
+
+	@Bean
+	MarkReadUseCase markReadUseCase(MessageGateway messageGateway, RoomGateway roomGateway, RoomMembership roomMembership,
+	                                ChatPublisher chatPublisher){
+		return new DefaultMarkReadUseCase(messageGateway, roomGateway, roomMembership, chatPublisher);
 	}
 
 	@Bean

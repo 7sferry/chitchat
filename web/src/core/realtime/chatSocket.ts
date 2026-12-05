@@ -65,6 +65,14 @@ class ChatSocket {
 		return this.write({type: 'SEND', roomId, content, clientId});
 	}
 
+	typing(roomId: string): boolean {
+		return this.write({type: 'TYPING', roomId});
+	}
+
+	markRead(roomId: string, messageId: string): boolean {
+		return this.write({type: 'READ', roomId, messageId});
+	}
+
 	onFrame(listener: FrameListener): () => void {
 		this.frameListeners.add(listener);
 		return () => {

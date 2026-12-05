@@ -69,6 +69,7 @@ public class RoomController{
 		return ResponseEntity.ok(holder.get());
 	}
 
+	@Transactional
 	@PostMapping("/join")
 	public ResponseEntity<RoomView> join(@AuthenticationPrincipal AuthPrincipal principal,
 	                                     @RequestBody JoinRoomBody body){
@@ -85,6 +86,7 @@ public class RoomController{
 		return ResponseEntity.ok(holder.get());
 	}
 
+	@Transactional
 	@PostMapping("/{roomId}/leave")
 	public ResponseEntity<Void> leave(@AuthenticationPrincipal AuthPrincipal principal,
 	                                  @PathVariable("roomId") String roomId){

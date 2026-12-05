@@ -6,9 +6,12 @@ import org.example.chitchat.core.room.RoomMembership;
 import org.example.chitchat.core.tools.ChatPublisher;
 import org.example.chitchat.core.tools.IdGenerator;
 import org.example.chitchat.domain.chat.ChatEvent;
+import org.example.chitchat.domain.common.exception.ConflictException;
 import org.example.chitchat.domain.common.exception.UnauthorizedException;
 import org.example.chitchat.domain.message.ChatMessage;
+import org.example.chitchat.domain.message.ClientMessageId;
 import org.example.chitchat.domain.message.MessageContent;
+import org.example.chitchat.domain.message.MessageKind;
 import org.example.chitchat.domain.session.AuthPrincipal;
 
 import java.time.Instant;
@@ -33,10 +36,17 @@ public class DefaultSendMessageUseCase implements SendMessageUseCase{
 		}
 		AuthPrincipal sender = request.sender();
 		MessageContent content = new MessageContent(request.content());
+		ClientMessageId clientId = new ClientMessageId(request.clientId());
 		roomMembership.requireMember(request.roomId(), sender.userId());
-		ChatMessage message = messageGateway.save(new ChatMessage(idGenerator.generateId(), request.roomId(),
-				sender.userId(), sender.username(), sender.displayName(), content.value(),
-				Instant.now().truncatedTo(ChronoUnit.MILLIS)));
+		ChatMessage message = new ChatMessage(idGenerator.generateId(), request.roomId(), sender.userId(),
+				sender.username(), sender.displayName(), content.value(), Instant.now().truncatedTo(ChronoUnit.MILLIS),
+				clientId.value(), MessageKind.TEXT);
+		if(!messageGateway.saveIfAbsent(message)){
+			ChatMessage stored = messageGateway.findByClientId(sender.userId(), clientId.value())
+					.orElseThrow(() -> new ConflictException("Message could not be stored, try again"));
+			presenter.present(new SendMessageResponse(stored));
+			return;
+		}
 		chatPublisher.publish(ChatEvent.messageSent(message));
 		presenter.present(new SendMessageResponse(message));
 	}

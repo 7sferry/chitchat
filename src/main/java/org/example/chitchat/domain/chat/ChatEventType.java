@@ -8,5 +8,7 @@ package org.example.chitchat.domain.chat;
 public enum ChatEventType{
 	MESSAGE,
 	MEMBER_JOINED,
-	MEMBER_LEFT
+	MEMBER_LEFT,
+	TYPING,
+	READ
 }

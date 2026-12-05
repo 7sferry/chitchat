@@ -34,6 +34,8 @@ public class RoomMemberJpa implements Persistable<String>{
 	private String userId;
 	@Column(name = "joined_at", nullable = false)
 	private Instant joinedAt;
+	@Column(name = "last_read_message_id", length = 26)
+	private String lastReadMessageId;
 	@Transient
 	private boolean fresh = true;
 
