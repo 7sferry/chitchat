@@ -21,19 +21,23 @@ import java.util.List;
 
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter{
+	public static final String ACCESS_GRANT_ATTRIBUTE = "chitchat.accessGrant";
 	private static final String BEARER_PREFIX = "Bearer ";
 
 	private final JwtTokenParser tokenParser;
 
+	public static String bearerToken(String header){
+		return header != null && header.startsWith(BEARER_PREFIX) ? header.substring(BEARER_PREFIX.length()) : null;
+	}
+
 	@Override
 	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
 			throws ServletException, IOException{
-		String header = request.getHeader(HttpHeaders.AUTHORIZATION);
-		if(header != null && header.startsWith(BEARER_PREFIX)){
-			tokenParser.parse(header.substring(BEARER_PREFIX.length()))
-					.ifPresent(principal -> SecurityContextHolder.getContext().setAuthentication(
-							new UsernamePasswordAuthenticationToken(principal, null, List.of())));
-		}
+		tokenParser.read(bearerToken(request.getHeader(HttpHeaders.AUTHORIZATION))).ifPresent(grant -> {
+			SecurityContextHolder.getContext().setAuthentication(
+					new UsernamePasswordAuthenticationToken(grant.principal(), null, List.of()));
+			request.setAttribute(ACCESS_GRANT_ATTRIBUTE, grant);
+		});
 		chain.doFilter(request, response);
 	}
 }

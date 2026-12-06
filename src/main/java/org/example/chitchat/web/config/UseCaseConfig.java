@@ -17,6 +17,8 @@ import org.example.chitchat.core.message.send.DefaultSendMessageUseCase;
 import org.example.chitchat.core.message.send.SendMessageUseCase;
 import org.example.chitchat.core.message.typing.DefaultTypingUseCase;
 import org.example.chitchat.core.message.typing.TypingUseCase;
+import org.example.chitchat.core.realtime.authenticate.AuthenticateSocketUseCase;
+import org.example.chitchat.core.realtime.authenticate.DefaultAuthenticateSocketUseCase;
 import org.example.chitchat.core.realtime.redeem.DefaultRedeemTicketUseCase;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketUseCase;
 import org.example.chitchat.core.realtime.ticket.DefaultIssueTicketUseCase;
@@ -40,11 +42,13 @@ import org.example.chitchat.core.room.subscribe.DefaultSubscribeRoomUseCase;
 import org.example.chitchat.core.room.subscribe.SubscribeRoomUseCase;
 import org.example.chitchat.core.session.SessionCache;
 import org.example.chitchat.core.session.SessionGateway;
+import org.example.chitchat.core.tools.AccessTokenReader;
 import org.example.chitchat.core.tools.CacheHandler;
 import org.example.chitchat.core.tools.ChatPublisher;
 import org.example.chitchat.core.tools.IdGenerator;
 import org.example.chitchat.core.tools.PasswordTool;
 import org.example.chitchat.core.tools.TokenProcessor;
+import org.example.chitchat.core.tools.TokenRevocation;
 import org.example.chitchat.core.user.UserGateway;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -75,18 +79,25 @@ public class UseCaseConfig{
 	}
 
 	@Bean
-	LogoutUseCase logoutUseCase(SessionGateway sessionGateway, SessionCache sessionCache, TokenProcessor tokenProcessor){
-		return new DefaultLogoutUseCase(sessionGateway, sessionCache, tokenProcessor);
+	LogoutUseCase logoutUseCase(SessionGateway sessionGateway, SessionCache sessionCache, TokenProcessor tokenProcessor,
+	                            AccessTokenReader accessTokenReader, TokenRevocation tokenRevocation){
+		return new DefaultLogoutUseCase(sessionGateway, sessionCache, tokenProcessor, accessTokenReader, tokenRevocation);
 	}
 
 	@Bean
-	IssueTicketUseCase issueTicketUseCase(CacheHandler cacheHandler, TokenProcessor tokenProcessor, WsProperties properties){
-		return new DefaultIssueTicketUseCase(cacheHandler, tokenProcessor, properties.ticketDurationInSeconds());
+	IssueTicketUseCase issueTicketUseCase(CacheHandler cacheHandler, TokenProcessor tokenProcessor,
+	                                      TokenRevocation tokenRevocation, WsProperties properties){
+		return new DefaultIssueTicketUseCase(cacheHandler, tokenProcessor, tokenRevocation, properties.ticketDurationInSeconds());
 	}
 
 	@Bean
-	RedeemTicketUseCase redeemTicketUseCase(CacheHandler cacheHandler){
-		return new DefaultRedeemTicketUseCase(cacheHandler);
+	RedeemTicketUseCase redeemTicketUseCase(CacheHandler cacheHandler, TokenRevocation tokenRevocation){
+		return new DefaultRedeemTicketUseCase(cacheHandler, tokenRevocation);
+	}
+
+	@Bean
+	AuthenticateSocketUseCase authenticateSocketUseCase(TokenRevocation tokenRevocation){
+		return new DefaultAuthenticateSocketUseCase(tokenRevocation);
 	}
 
 	@Bean

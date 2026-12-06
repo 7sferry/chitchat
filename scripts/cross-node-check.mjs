@@ -46,9 +46,21 @@ async function signUp(base, username) {
 	return {username, token: login.body.accessToken, cookie: login.cookie};
 }
 
-function connect(base, ticket) {
+function within(promise, timeoutMs, fallback = null) {
+	return Promise.race([promise, new Promise((done) => setTimeout(() => done(fallback), timeoutMs))]);
+}
+
+async function connect(base, accessToken) {
+	const issued = await call(base, '/ws-ticket', {method: 'POST', token: accessToken});
+	if (issued.status !== 200) throw new Error(`ticket refused with ${issued.status}`);
+	return connectWithTicket(base, issued.body.ticket);
+}
+
+function connectWithTicket(base, ticket) {
 	return new Promise((resolve, reject) => {
-		const socket = new WebSocket(`${base.replace(/^http/, 'ws')}/api/ws?ticket=${encodeURIComponent(ticket)}`);
+		const query = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
+		const socket = new WebSocket(`${base.replace(/^http/, 'ws')}/api/ws${query}`);
+		const closed = new Promise((done) => socket.addEventListener('close', (event) => done({code: event.code, reason: event.reason})));
 		const frames = [];
 		const waiters = [];
 		socket.addEventListener('message', (event) => {
@@ -62,8 +74,10 @@ function connect(base, ticket) {
 			}
 		});
 		socket.addEventListener('error', () => reject(new Error(`websocket to ${base} failed`)));
+		closed.then(() => reject(new Error(`websocket to ${base} closed before WELCOME`)));
 		const client = {
 			socket,
+			closed,
 			send: (frame) => socket.send(JSON.stringify(frame)),
 			waitFor: (match, timeoutMs = 5000) => new Promise((done, fail) => {
 				const existing = frames.find(match);
@@ -72,7 +86,7 @@ function connect(base, ticket) {
 				waiters.push({match, resolve: (frame) => { clearTimeout(timer); done(frame); }});
 			}),
 		};
-		client.waitFor((frame) => frame.type === 'WELCOME').then((welcome) => resolve({...client, nodeId: welcome.nodeId}), reject);
+		client.waitFor((frame) => frame.type === 'WELCOME').then((welcome) => resolve({...client, nodeId: welcome.nodeId, expiresInSeconds: welcome.expiresInSeconds}), reject);
 	});
 }
 
@@ -92,15 +106,23 @@ async function main() {
 	const forbidden = await call(nodeC, `/rooms/${roomId}/messages`, {token: stranger.token});
 	check(forbidden.status === 404, `a non-member cannot read the room (${forbidden.status})`);
 
-	const aliceTicket = await call(nodeA, '/ws-ticket', {method: 'POST', token: alice.token});
-	const bobTicket = await call(nodeC, '/ws-ticket', {method: 'POST', token: bob.token});
-	const aliceSocket = await connect(nodeB, aliceTicket.body.ticket);
-	const bobSocket = await connect(nodeC, bobTicket.body.ticket);
+	const aliceSocket = await connect(nodeB, alice.token);
+	const bobSocket = await connect(nodeC, bob.token);
 	check(aliceSocket.nodeId !== bobSocket.nodeId,
 			`alice's socket is on ${aliceSocket.nodeId}, bob's socket is on ${bobSocket.nodeId}`);
 
-	const reused = await connect(nodeA, aliceTicket.body.ticket).then(() => false, () => true);
-	check(reused, 'a websocket ticket cannot be reused');
+	check(aliceSocket.expiresInSeconds > 0 && aliceSocket.expiresInSeconds <= 900,
+			`WELCOME says when the socket expires with its access token (${aliceSocket.expiresInSeconds} s)`);
+
+	const anonymous = await connectWithTicket(nodeA, null).then(() => 'open', () => 'refused');
+	check(anonymous === 'refused', 'an upgrade without a ticket is refused before a socket exists');
+	const forgedTicket = await call(nodeA, '/ws-ticket', {method: 'POST', token: 'not-a-jwt'});
+	check(forgedTicket.status === 401, `an invalid token can't get a ticket (${forgedTicket.status})`);
+	const once = await call(nodeA, '/ws-ticket', {method: 'POST', token: alice.token});
+	const firstUse = await connectWithTicket(nodeB, once.body.ticket);
+	const reused = await connectWithTicket(nodeC, once.body.ticket).then(() => 'open', () => 'refused');
+	check(reused === 'refused', `a ticket works once: used on ${firstUse.nodeId}, refused on reuse`);
+	firstUse.socket.close();
 
 	aliceSocket.send({type: 'SUBSCRIBE', roomId});
 	bobSocket.send({type: 'SUBSCRIBE', roomId});
@@ -164,11 +186,39 @@ async function main() {
 	check(refreshed.status === 200 && !!refreshed.body?.accessToken,
 			`alice refreshes her token on ${refreshed.node} (logged in on a different node)`);
 
-	await call(nodeB, '/auth/logout', {method: 'POST', cookie: alice.cookie});
-	const afterLogout = await call(nodeA, '/auth/refresh', {method: 'POST', cookie: alice.cookie});
+	aliceSocket.send({type: 'AUTH', accessToken: refreshed.body.accessToken});
+	const authed = await aliceSocket.waitFor((f) => f.type === 'AUTHED');
+	check(authed.expiresInSeconds >= aliceSocket.expiresInSeconds - 60,
+			`AUTH with the refreshed token renews alice's socket in place (${authed.expiresInSeconds} s left)`);
+	aliceSocket.send({type: 'AUTH', accessToken: bob.token});
+	const takeover = await aliceSocket.waitFor((f) => f.type === 'ERROR' && f.code === 'FORBIDDEN');
+	check(!!takeover, "bob's token can't take over alice's socket");
+	aliceSocket.send({type: 'AUTH', accessToken: 'not-a-jwt'});
+	const garbage = await aliceSocket.waitFor((f) => f.type === 'ERROR' && f !== takeover && f.code === 'FORBIDDEN');
+	check(!!garbage && aliceSocket.socket.readyState === WebSocket.OPEN, 'an invalid token is refused and the socket keeps its old expiry');
+
+	const aliceTab = await connect(nodeC, refreshed.body.accessToken);
+	const aliceDevice = await call(nodeA, '/auth/login', {method: 'POST', body: {username: alice.username, password}});
+	const aliceDeviceSocket = await connect(nodeA, aliceDevice.body.accessToken);
+	check(!!aliceTab.nodeId && !!aliceDeviceSocket.nodeId,
+			`alice has a second tab on ${aliceTab.nodeId} and a second device on ${aliceDeviceSocket.nodeId}`);
+
+	const pendingTicket = await call(nodeB, '/ws-ticket', {method: 'POST', token: refreshed.body.accessToken});
+	const logout = await call(nodeA, '/auth/logout', {method: 'POST', cookie: alice.cookie});
+	const [firstTabClose, secondTabClose] = await Promise.all([within(aliceSocket.closed, 3000), within(aliceTab.closed, 3000)]);
+	check(logout.status === 204 && firstTabClose?.code === 4401 && secondTabClose?.code === 4401,
+			`logout on ${logout.node} closes alice's sockets on ${aliceSocket.nodeId} and ${aliceTab.nodeId} (${firstTabClose?.reason})`);
+	const deviceClose = await within(aliceDeviceSocket.closed, 1000);
+	check(deviceClose === null && aliceDeviceSocket.socket.readyState === WebSocket.OPEN,
+			"alice's other device is a separate login and stays connected");
+	const replay = await call(nodeB, '/ws-ticket', {method: 'POST', token: refreshed.body.accessToken});
+	check(replay.status === 401, `the revoked token can't get a new ticket (${replay.status})`);
+	const late = await connectWithTicket(nodeC, pendingTicket.body.ticket).then(() => 'open', () => 'refused');
+	check(late === 'refused', 'a ticket issued before logout is refused after it');
+	const afterLogout = await call(nodeC, '/auth/refresh', {method: 'POST', cookie: alice.cookie});
 	check(afterLogout.status === 401, `the refresh token is revoked everywhere after logout (${afterLogout.status})`);
 
-	aliceSocket.socket.close();
+	aliceDeviceSocket.socket.close();
 	bobSocket.socket.close();
 	console.log(failures === 0 ? '\nall checks passed' : `\n${failures} check(s) failed`);
 	process.exit(failures === 0 ? 0 : 1);

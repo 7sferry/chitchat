@@ -5,7 +5,7 @@ package org.example.chitchat.core.auth.logout;
  * on Desember 2026     *
  ************************/
 
-public record LogoutRequest(String refreshToken){
+public record LogoutRequest(String refreshToken, String accessToken){
 	@Override
 	public String toString(){
 		return "LogoutRequest[***]";

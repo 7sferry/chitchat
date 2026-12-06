@@ -7,6 +7,7 @@ package org.example.chitchat.web.realtime;
 
 public enum OutboundFrameType{
 	WELCOME,
+	AUTHED,
 	SUBSCRIBED,
 	UNSUBSCRIBED,
 	ACK,

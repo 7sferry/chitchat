@@ -7,7 +7,7 @@ A group chat app: users register, log in, create rooms, share an invite link, an
 | Frontend | Vite + React 19 + TypeScript, react-router |
 | Backend | Java 25, Spring Boot 4.2 (Web MVC, WebSocket, Security, Data JPA, Flyway) |
 | Realtime | Raw WebSocket (`/api/ws`), fanned out across nodes over **Redis Pub/Sub** |
-| Cache | Redis: sessions, access tokens, room membership, WebSocket tickets |
+| Cache | Redis: sessions, access tokens, room membership, WebSocket tickets, revoked access-token ids |
 | Database | PostgreSQL 16 (schema managed by Flyway) |
 | Gateway | nginx: serves the SPA, load-balances `/api` (`least_conn`) and WebSockets |
 | Auth | Ed25519-signed JWT access token (memory only) + rotating opaque refresh token (httpOnly cookie) |
@@ -34,9 +34,10 @@ A group chat app: users register, log in, create rooms, share an invite link, an
                          ▼                                  ▼
                   ┌──────────────┐              ┌──────────────────────────────────┐
                   │  PostgreSQL  │              │ Redis                            │
-                  │ users, rooms,│              │ cache: sessions, tickets, members│
+                  │ users, rooms,│              │ cache: sessions, members, revoked│
                   │ members, msgs│              │ broker: PUBLISH / PSUBSCRIBE     │
                   └──────────────┘              │   chitchat:chat:room:*           │
+                                                │   chitchat:auth:revoked          │
                                                 └──────────────────────────────────┘
            your existing `postgres` and `redis` containers, reached via host.docker.internal
 ```
@@ -46,6 +47,7 @@ No node keeps anything another node needs. Every request can land on any node, w
 - **Users, rooms, members, messages** live in Postgres.
 - **Refresh sessions** live in Postgres (hashed) and are cached in Redis, so a token issued by node-1 refreshes on node-3 and a logout on node-2 revokes it everywhere.
 - **WebSocket tickets** live in Redis, so a ticket from node-1 opens a socket on node-2.
+- **Revoked access tokens** are listed in Redis and broadcast on `chitchat:auth:revoked`, so a logout on node-1 closes that login's sockets on node-2 and node-3.
 - **Live messages**: the node that receives a `SEND` saves the message to Postgres, then `PUBLISH`es it to `chitchat:chat:room:<roomId>`. Every node `PSUBSCRIBE`s to `chitchat:chat:room:*` and pushes the event to its own sockets that subscribed to that room.
 
 ### Message flow across nodes
@@ -67,6 +69,7 @@ Redis Pub/Sub delivers at most once. A message is always saved before it is publ
 
 ## Chat features
 
+- **Joining**: open an invite link, or paste the link or just its code into **Invite link or code** in the sidebar.
 - **Join and leave notices**: joining through an invite link or leaving a room writes a `JOINED` / `LEFT` message into the room, so "Alice joined the room" shows live and stays in the history.
 - **History paging**: opening a room loads the latest 50 messages. Scrolling near the top loads the 50 before the oldest one shown, keeping the scroll position, until the start of the conversation.
 - **Typing**: while you type, the SPA sends `TYPING` at most every 3 s. Others see "Alice is typing…" for 5 s after the last one, or until her message arrives. Nothing is stored.
@@ -76,14 +79,16 @@ Redis Pub/Sub delivers at most once. A message is always saved before it is publ
 
 | Token | Where it lives | Lifetime |
 |---|---|---|
-| Access token: JWT, Ed25519, claims `sub` (username), `userId`, `displayName` | JS module variable only; gone on reload | 15 min |
+| Access token: JWT, Ed25519, claims `jti` (random id), `sub` (username), `userId`, `displayName` | JS module variable only; gone on reload | 15 min |
 | Refresh token: 32 random bytes | `refresh_token` cookie, `HttpOnly`, `SameSite=Lax`, `Path=/api/auth`; DB stores only its SHA-256 | 30 days |
 
 - **Login** `POST /api/auth/login` returns `{accessToken}` and sets the cookie. The response body never contains the refresh token.
 - **Reload**: the SPA calls `POST /api/auth/refresh` (cookie only) to get a new access token.
 - **Refresh** reuses a cached access token while it has more than 45 s left. Within 7 days of expiry it **rotates**: it issues a new refresh token and cookie, and the old one keeps working for a 60 s grace period. Concurrent refreshes on different nodes are coordinated in Redis: the first takes a `SET NX` rotation lock, the others get an access token without rotating, and a replay within the grace window gets the same rotated pair.
 - **Frontend**: a single-flight refresh shared by concurrent requests, one retry after a 401, and a session-expired event that logs the user out (`web/src/core/auth`, `web/src/core/http/httpClient.ts`).
-- **WebSocket auth**: browsers can't set headers on a WebSocket, so the SPA first calls `POST /api/ws-ticket` (Bearer) to get a one-time ticket. The ticket is stored in Redis for 30 s and consumed with `GETDEL`, then the SPA connects to `/api/ws?ticket=…`. The handshake also checks `Origin` against `APP_WS_ALLOWED_ORIGINS`.
+- **WebSocket auth**: browsers can't set headers on a WebSocket, so the SPA first calls `POST /api/ws-ticket` (Bearer) to get a one-time ticket. The ticket holds the access token's grant (user, `jti`, expiry) in Redis for 30 s and is consumed with `GETDEL` when the SPA connects to `/api/ws?ticket=…`. A missing, used, expired or revoked ticket gets 401 and no socket is ever opened. The handshake also checks `Origin` against `APP_WS_ALLOWED_ORIGINS`. The access token never appears in a URL.
+- **Sockets expire with their access token**: the node closes a socket with `4401` once its token's `exp` passes. 30 s before that, the SPA refreshes its access token and sends it as `AUTH` on the open socket, which moves the socket to the new token with no reconnect.
+- **Logout closes the login's sockets at once**: logout revokes the login's current access token (cached in Redis under the refresh token) and the bearer token of the tab that logs out. Revoking means `SET chitchat:auth:revoked:<jti>` for the token's remaining lifetime and `PUBLISH chitchat:auth:revoked <jti>`. Every node closes its sockets on that `jti` with `4401`, and `/ws-ticket`, the handshake and `AUTH` all refuse a revoked token. The JWT carries no session id, only its own `jti`. REST does not check the list, so it keeps accepting the revoked token until it expires (≤ 15 min).
 - **Authorization**: room membership. Non-members get **404** (not 403) for anything about a room, so room ids can't be probed. Only the owner sees and regenerates the invite code; the owner can't leave their own room.
 
 ## Building and running the 3 nodes
@@ -133,7 +138,7 @@ The three nodes run the same image and differ only in `APP_NODE_ID`. Flyway migr
 
 ### 3. Check that it works across nodes
 
-**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, resends a message to check it isn't stored twice, checks join and leave notices, typing and read receipts across nodes, checks history and paging, refreshes on a different node than the login, and checks that logout revokes the session everywhere:
+**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, resends a message to check it isn't stored twice, checks join and leave notices, typing and read receipts across nodes, checks history and paging, refreshes on a different node than the login, checks that a socket needs a valid, unused ticket, renews a socket in place with `AUTH` (and refuses another user's or an invalid token), and checks that logout closes that login's sockets on other nodes and refuses its tickets while another device stays connected:
 
 ```bash
 node scripts/cross-node-check.mjs                            # talks to 8201/8202/8203 directly
@@ -239,7 +244,7 @@ All paths are under `/api`. Everything except `/auth/*`, `/ws` and `/actuator/he
 | POST | `/auth/register` | `{username, displayName, password}` | 201 `{id, username, displayName}` |
 | POST | `/auth/login` | `{username, password}` | `{accessToken}` + refresh cookie |
 | POST | `/auth/refresh` | refresh cookie | `{accessToken}` (+ rotated cookie) / 401 |
-| POST | `/auth/logout` | refresh cookie | 204, cookie cleared, session deleted |
+| POST | `/auth/logout` | refresh cookie, optional Bearer | 204, cookie cleared, session deleted, the login's and the bearer's access tokens revoked for sockets |
 | GET | `/rooms` | | `{rooms: [RoomView]}` |
 | POST | `/rooms` | `{name}` | 201 `RoomView` (caller becomes owner + member) |
 | GET | `/rooms/{roomId}` | | `{room: RoomView, members: [{userId, username, displayName, joinedAt, lastReadMessageId}]}` |
@@ -247,7 +252,7 @@ All paths are under `/api`. Everything except `/auth/*`, `/ws` and `/actuator/he
 | POST | `/rooms/{roomId}/invite` | | `RoomView` with a new code (owner only; old links stop working) |
 | POST | `/rooms/{roomId}/leave` | | 204, writes a `LEFT` message (owner gets 409) |
 | GET | `/rooms/{roomId}/messages` | `?before=<messageId>&limit=1..100` (default 50) | `{messages (oldest→newest), hasMore}` |
-| POST | `/ws-ticket` | | `{ticket, expiresInSeconds}` |
+| POST | `/ws-ticket` | | `{ticket, expiresInSeconds}` (401 if the token is expired or revoked) |
 
 `RoomView` = `{id, name, ownerId, owner, inviteCode (owner only, else null), createdAt}`.
 
@@ -257,6 +262,7 @@ Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, pass
 
 | Client → server | |
 |---|---|
+| `{type:"AUTH", accessToken}` | renew this socket with a fresher access token of the same user; answered with `AUTHED` (or `ERROR FORBIDDEN`, keeping the old token; a revoked token closes the socket) |
 | `{type:"SUBSCRIBE", roomId}` | start receiving a room's events (members only) |
 | `{type:"UNSUBSCRIBE", roomId}` | |
 | `{type:"SEND", roomId, content, clientId}` | `clientId` (`[A-Za-z0-9_-]{1,64}`, the SPA uses a UUID) is stored with the message and makes `SEND` idempotent: resending the same one returns the stored message in the `ACK` instead of creating a duplicate |
@@ -266,7 +272,8 @@ Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, pass
 
 | Server → client | |
 |---|---|
-| `WELCOME {nodeId, userId}` | after connect; the client then (re)subscribes and reloads history |
+| `WELCOME {nodeId, userId, expiresInSeconds}` | after connect; the client then (re)subscribes and reloads history. `expiresInSeconds` is what's left of the access token the ticket came from |
+| `AUTHED {expiresInSeconds}` | the socket now expires with the token sent in `AUTH` |
 | `SUBSCRIBED` / `UNSUBSCRIBED {roomId}` | |
 | `ACK {clientId, message}` | your message was stored |
 | `MESSAGE {roomId, message}` | a message in a subscribed room (including your own, from every node) |
@@ -275,6 +282,7 @@ Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, pass
 | `READ {roomId, userId, messageId}` | a member's read cursor moved forward |
 | `ERROR {code, error, clientId?, roomId?}` | `BAD_FRAME`, `INVALID`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT`, `SERVER_ERROR` |
 | `PONG` | |
+| close code `4401` | reason `Access token expired` (no renewal in time) or `Access token revoked` (logout). The SPA reconnects with a new ticket (refreshing its token on a 401), and goes to the login page if it can't refresh |
 
 Every message (`ACK`, `MESSAGE`, member events, history) is `{id, roomId, senderId, senderUsername, senderDisplayName, content, createdAt, clientId, kind}`, where `kind` is `TEXT`, `JOINED` or `LEFT` (notices have empty `content` and their sender is the member who joined or left). The full walkthrough is in [docs/websocket.md](docs/websocket.md).
 
@@ -285,12 +293,13 @@ The backend follows qlaundry's clean architecture, packaged as layers inside one
 ```
 domain/    records + validation (Username, RoomName, InviteCode, MessageContent, ChatEvent…), exceptions
 core/      use cases: XxxUseCase / DefaultXxxUseCase / XxxRequest / XxxResponse / XxxPresenter,
-           ports (UserGateway, RoomGateway, MessageGateway, SessionGateway, CacheHandler, ChatPublisher, TokenProcessor…)
+           ports (UserGateway, RoomGateway, MessageGateway, SessionGateway, CacheHandler, ChatPublisher, TokenProcessor, TokenRevocation…)
            auth/{register,login,refresh,logout}  room/{create,list,detail,join,invite,leave,subscribe}
-           message/{send,history,typing,read}  realtime/{ticket,redeem}
-gateway/   JPA entities/repositories + Jpa*Gateway, RedisCacheHandler, RedisChatPublisher
+           message/{send,history,typing,read}  realtime/{ticket,redeem,authenticate}
+gateway/   JPA entities/repositories + Jpa*Gateway, RedisCacheHandler, RedisChatPublisher, RedisTokenRevocation
 web/       controllers, presenters, Spring config (security, use-case wiring), WebSocket handler,
-           ChatSessionRegistry (this node's sockets), RedisChatSubscriber
+           ChatSessionRegistry (this node's sockets, by room and by token id), RedisChatSubscriber,
+           RedisTokenRevokedSubscriber, SocketExpirySweeper
 ```
 
 Use cases are plain POJOs wired in `web/config/UseCaseConfig.java`. Gateways are per aggregate rather than per use case. `RedisChatPublisher` publishes after the surrounding transaction commits (or right away when there is none), so other nodes never see an event before its row is visible.
@@ -304,22 +313,24 @@ Redis keys:
 | `chitchat:session:rotated:<sha256>` | rotated `{accessToken, refreshToken}` | 60 s |
 | `chitchat:session:rotating:<sha256>` | rotation lock | 30 s |
 | `chitchat:room:member:<roomId>:<userId>` | `1` (positive membership only) | 10 min, deleted on leave |
-| `chitchat:ws:ticket:<ticket>` | principal JSON | 30 s, deleted on use |
+| `chitchat:ws:ticket:<ticket>` | `{principal, tokenId, expiresAt}` JSON (the access token's grant) | 30 s, deleted on use |
+| `chitchat:auth:revoked:<jti>` | `1` | the token's remaining lifetime |
 | channel `chitchat:chat:room:<roomId>` | Pub/Sub `ChatEvent` JSON | |
+| channel `chitchat:auth:revoked` | Pub/Sub revoked `jti` | |
 
-Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session events), `core/http/httpClient.ts`, `core/realtime/chatSocket.ts` (ticket + reconnect with backoff, resubscribe, ping), `features/auth`, `features/rooms` (layout with unread counts, room page, join page).
+Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session events), `core/http/httpClient.ts`, `core/realtime/chatSocket.ts` (ticket, renewal with `AUTH`, reconnect with backoff, resubscribe, ping), `features/auth`, `features/rooms` (layout with unread counts, room page, join page).
 
 ## Tests
 
 ```bash
-./mvnw test                                    # 60 unit tests, every use case (Mockito, no infra needed)
+./mvnw test                                    # 68 unit tests, every use case (Mockito, no infra needed)
 cd web && bun run build                        # type-check + bundle
-node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster (27 checks)
+node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster (38 checks)
 ```
 
 ## Known limits
 
-- A WebSocket stays authenticated for its lifetime. Logging out closes it from the SPA, but a revoked refresh token doesn't close sockets that are already open elsewhere, and REST still accepts the unexpired access token for up to 15 min (stateless JWT, as in qlaundry). See [Socket auth lifetime](docs/websocket.md#socket-auth-lifetime).
+- Logout closes sockets, not REST: the revoked access token still works for REST calls until it expires (≤ 15 min). A socket still on an access token from before the last refresh-token rotation is not found by logout either, and lives until that token expires. Logging out one device leaves the user's other devices logged in; there is no "log out everywhere". See [Socket auth lifetime](docs/websocket.md#socket-auth-lifetime).
 - Every node receives every room's events (one pattern subscription) and drops the ones no local socket watches. That is fine for 3 nodes; for many nodes, see [scaling options](docs/websocket.md#why-every-node-gets-every-event-and-how-to-scale-past-it).
 - Unconfirmed messages are resent after a reconnect, but only while their room stays open. Switching rooms or reloading before confirmation drops a bubble the server never received ([details](docs/websocket.md#known-gaps)).
 - Postgres and Redis are single instances, so they are the points of failure. For HA, use managed or replicated Postgres and Redis Sentinel or Cluster. The apps only need the connection settings changed.

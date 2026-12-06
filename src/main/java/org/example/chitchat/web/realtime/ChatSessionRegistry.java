@@ -4,15 +4,19 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.example.chitchat.domain.chat.ChatEvent;
 import org.example.chitchat.domain.chat.ChatEventType;
+import org.example.chitchat.domain.session.AccessGrant;
 import org.example.chitchat.domain.session.AuthPrincipal;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -25,6 +29,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 @RequiredArgsConstructor
 public class ChatSessionRegistry{
+	public static final CloseStatus ACCESS_EXPIRED = new CloseStatus(4401, "Access token expired");
+	public static final CloseStatus ACCESS_REVOKED = new CloseStatus(4401, "Access token revoked");
 	private static final int SEND_TIME_LIMIT_MILLIS = 10_000;
 	private static final int BUFFER_SIZE_LIMIT_BYTES = 512 * 1024;
 
@@ -32,15 +38,69 @@ public class ChatSessionRegistry{
 	private final Map<String, WebSocketSession> sessions = new ConcurrentHashMap<>();
 	private final Map<String, Set<String>> roomSessions = new ConcurrentHashMap<>();
 	private final Map<String, Set<String>> sessionRooms = new ConcurrentHashMap<>();
+	private final Map<String, AccessGrant> grants = new ConcurrentHashMap<>();
+	private final Map<String, Set<String>> tokenSessions = new ConcurrentHashMap<>();
 
-	public void register(WebSocketSession session){
-		sessions.put(session.getId(), new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MILLIS,
+	public void register(WebSocketSession session, AccessGrant grant){
+		String sessionId = session.getId();
+		sessions.put(sessionId, new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MILLIS,
 				BUFFER_SIZE_LIMIT_BYTES));
-		sessionRooms.put(session.getId(), ConcurrentHashMap.newKeySet());
+		sessionRooms.put(sessionId, ConcurrentHashMap.newKeySet());
+		grants.put(sessionId, grant);
+		tokenSessions.computeIfAbsent(grant.tokenId(), _ -> ConcurrentHashMap.newKeySet()).add(sessionId);
+	}
+
+	public boolean renew(String sessionId, AccessGrant grant){
+		if(!sessions.containsKey(sessionId)){
+			return false;
+		}
+		tokenSessions.computeIfAbsent(grant.tokenId(), _ -> ConcurrentHashMap.newKeySet()).add(sessionId);
+		AccessGrant previous = grants.put(sessionId, grant);
+		if(previous != null && !previous.tokenId().equals(grant.tokenId())){
+			removeFromToken(previous.tokenId(), sessionId);
+		}
+		return true;
+	}
+
+	public Optional<AuthPrincipal> principal(String sessionId){
+		return Optional.ofNullable(grants.get(sessionId)).map(AccessGrant::principal);
+	}
+
+	public boolean closeIfExpired(String sessionId, Instant now){
+		AccessGrant grant = grants.get(sessionId);
+		if(grant == null || now.isBefore(grant.expiresAt())){
+			return false;
+		}
+		close(sessionId, ACCESS_EXPIRED);
+		return true;
+	}
+
+	public void closeExpired(Instant now){
+		for(String sessionId : Set.copyOf(sessions.keySet())){
+			closeIfExpired(sessionId, now);
+		}
+	}
+
+	public void closeRevoked(String tokenId){
+		Set<String> revoked = tokenSessions.get(tokenId);
+		if(revoked == null){
+			return;
+		}
+		for(String sessionId : Set.copyOf(revoked)){
+			close(sessionId, ACCESS_REVOKED);
+		}
+	}
+
+	public Set<String> tokenIds(){
+		return Set.copyOf(tokenSessions.keySet());
 	}
 
 	public void unregister(String sessionId){
 		sessions.remove(sessionId);
+		AccessGrant grant = grants.remove(sessionId);
+		if(grant != null){
+			removeFromToken(grant.tokenId(), sessionId);
+		}
 		Set<String> rooms = sessionRooms.remove(sessionId);
 		if(rooms != null){
 			rooms.forEach(roomId -> removeFromRoom(roomId, sessionId));
@@ -77,13 +137,14 @@ public class ChatSessionRegistry{
 			return;
 		}
 		String payload = objectMapper.writeValueAsString(OutboundFrame.of(event));
+		Instant now = Instant.now();
 		for(String sessionId : Set.copyOf(subscribers)){
 			WebSocketSession session = sessions.get(sessionId);
-			if(session == null){
+			if(session == null || closeIfExpired(sessionId, now)){
 				continue;
 			}
 			sendText(session, payload);
-			if(event.type() == ChatEventType.MEMBER_LEFT && isUser(session, event.userId())){
+			if(event.type() == ChatEventType.MEMBER_LEFT && isUser(sessionId, event.userId())){
 				unsubscribe(sessionId, event.roomId());
 			}
 		}
@@ -93,6 +154,18 @@ public class ChatSessionRegistry{
 		return sessions.size();
 	}
 
+	public void close(String sessionId, CloseStatus status){
+		WebSocketSession session = sessions.get(sessionId);
+		if(session == null || !session.isOpen()){
+			return;
+		}
+		try{
+			session.close(status);
+		} catch(IOException | IllegalStateException e){
+			log.debug("failed to close websocket session {}", sessionId, e);
+		}
+	}
+
 	private void removeFromRoom(String roomId, String sessionId){
 		roomSessions.computeIfPresent(roomId, (_, members) -> {
 			members.remove(sessionId);
@@ -100,9 +173,15 @@ public class ChatSessionRegistry{
 		});
 	}
 
-	private static boolean isUser(WebSocketSession session, String userId){
-		Object principal = session.getAttributes().get(TicketHandshakeInterceptor.PRINCIPAL_ATTRIBUTE);
-		return principal instanceof AuthPrincipal authPrincipal && authPrincipal.userId().equals(userId);
+	private void removeFromToken(String tokenId, String sessionId){
+		tokenSessions.computeIfPresent(tokenId, (_, members) -> {
+			members.remove(sessionId);
+			return members.isEmpty() ? null : members;
+		});
+	}
+
+	private boolean isUser(String sessionId, String userId){
+		return principal(sessionId).map(AuthPrincipal::userId).filter(id -> id.equals(userId)).isPresent();
 	}
 
 	private static void sendText(WebSocketSession session, String payload){

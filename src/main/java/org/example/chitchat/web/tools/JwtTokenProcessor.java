@@ -12,6 +12,7 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Date;
+import java.util.UUID;
 
 /************************
  * Made by [MR Ferry™]  *
@@ -51,6 +52,7 @@ public class JwtTokenProcessor implements TokenProcessor{
 	public String generateAccessToken(AuthPrincipal principal){
 		long now = System.currentTimeMillis();
 		return Jwts.builder()
+				.id(UUID.randomUUID().toString())
 				.subject(principal.username())
 				.claim(USER_ID_CLAIM, principal.userId())
 				.claim(DISPLAY_NAME_CLAIM, principal.displayName())

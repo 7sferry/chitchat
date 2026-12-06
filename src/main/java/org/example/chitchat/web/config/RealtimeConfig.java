@@ -2,14 +2,18 @@ package org.example.chitchat.web.config;
 
 import lombok.RequiredArgsConstructor;
 import org.example.chitchat.gateway.realtime.ChatChannel;
+import org.example.chitchat.gateway.realtime.RevokedTokenChannel;
 import org.example.chitchat.web.realtime.ChatWebSocketHandler;
 import org.example.chitchat.web.realtime.RedisChatSubscriber;
+import org.example.chitchat.web.realtime.RedisTokenRevokedSubscriber;
 import org.example.chitchat.web.realtime.TicketHandshakeInterceptor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
@@ -22,6 +26,7 @@ import org.springframework.web.socket.server.standard.ServletServerContainerFact
 
 @Configuration
 @EnableWebSocket
+@EnableScheduling
 @RequiredArgsConstructor
 public class RealtimeConfig implements WebSocketConfigurer{
 	private static final int MAX_TEXT_MESSAGE_BYTES = 16 * 1024;
@@ -48,10 +53,12 @@ public class RealtimeConfig implements WebSocketConfigurer{
 
 	@Bean
 	RedisMessageListenerContainer chatListenerContainer(RedisConnectionFactory connectionFactory,
-	                                                    RedisChatSubscriber subscriber){
+	                                                    RedisChatSubscriber subscriber,
+	                                                    RedisTokenRevokedSubscriber revokedSubscriber){
 		RedisMessageListenerContainer container = new RedisMessageListenerContainer();
 		container.setConnectionFactory(connectionFactory);
 		container.addMessageListener(subscriber, new PatternTopic(ChatChannel.PATTERN));
+		container.addMessageListener(revokedSubscriber, new ChannelTopic(RevokedTokenChannel.NAME));
 		return container;
 	}
 }

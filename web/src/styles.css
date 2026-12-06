@@ -193,12 +193,14 @@ input:focus, textarea:focus {
 	background: var(--warn);
 }
 
-.create-room {
+.create-room,
+.join-room {
 	display: flex;
 	gap: 6px;
 }
 
-.create-room input {
+.create-room input,
+.join-room input {
 	flex: 1;
 	min-width: 0;
 }

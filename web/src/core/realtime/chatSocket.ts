@@ -4,6 +4,7 @@
  ************************/
 
 import {env} from '@/core/config/env';
+import {refreshAccessToken} from '@/core/auth/refreshAccessToken';
 import {httpClient} from '@/core/http/httpClient';
 import type {ClientFrame, ServerFrame} from './frames';
 
@@ -19,6 +20,7 @@ type StateListener = (state: SocketState) => void;
 
 const PING_INTERVAL_MS = 25000;
 const MAX_RETRY_DELAY_MS = 15000;
+const RENEW_BEFORE_EXPIRY_MS = 30000;
 
 class ChatSocket {
 	private socket: WebSocket | null = null;
@@ -26,6 +28,7 @@ class ChatSocket {
 	private retry = 0;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private renewTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly rooms = new Set<string>();
 	private readonly frameListeners = new Set<FrameListener>();
 	private readonly stateListeners = new Set<StateListener>();
@@ -125,6 +128,7 @@ class ChatSocket {
 			for (const roomId of this.rooms) socket.send(JSON.stringify({type: 'SUBSCRIBE', roomId}));
 			this.pingTimer = setInterval(() => this.write({type: 'PING'}), PING_INTERVAL_MS);
 		}
+		if (frame.type === 'WELCOME' || frame.type === 'AUTHED') this.scheduleRenew(socket, frame.expiresInSeconds);
 		for (const listener of [...this.frameListeners]) listener(frame);
 	}
 
@@ -146,11 +150,28 @@ class ChatSocket {
 		}, delay);
 	}
 
+	private scheduleRenew(socket: WebSocket, expiresInSeconds: number): void {
+		if (this.renewTimer) clearTimeout(this.renewTimer);
+		const delay = Math.max(0, expiresInSeconds * 1000 - RENEW_BEFORE_EXPIRY_MS);
+		this.renewTimer = setTimeout(() => {
+			this.renewTimer = null;
+			void this.renew(socket);
+		}, delay);
+	}
+
+	private async renew(socket: WebSocket): Promise<void> {
+		const accessToken = await refreshAccessToken();
+		if (!accessToken || this.socket !== socket) return;
+		this.write({type: 'AUTH', accessToken});
+	}
+
 	private clearTimers(): void {
 		if (this.pingTimer) clearInterval(this.pingTimer);
 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+		if (this.renewTimer) clearTimeout(this.renewTimer);
 		this.pingTimer = null;
 		this.reconnectTimer = null;
+		this.renewTimer = null;
 	}
 
 	private setState(state: SocketState): void {

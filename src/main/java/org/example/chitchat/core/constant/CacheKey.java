@@ -11,6 +11,7 @@ public final class CacheKey{
 	public static final String ROTATED = "chitchat:session:rotated:";
 	public static final String ROTATING = "chitchat:session:rotating:";
 	public static final String MEMBER = "chitchat:room:member:";
+	public static final String REVOKED_TOKEN = "chitchat:auth:revoked:";
 	public static final String TICKET = "chitchat:ws:ticket:";
 	public static final long SESSION_CACHE_MAX_SECONDS = 3 * 3600;
 	public static final long ACCESS_CACHE_EARLY_EXPIRY_SECONDS = 45;

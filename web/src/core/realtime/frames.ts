@@ -26,7 +26,8 @@ export interface RoomMember {
 }
 
 export type ServerFrame =
-		| {type: 'WELCOME'; nodeId: string; userId: string}
+		| {type: 'WELCOME'; nodeId: string; userId: string; expiresInSeconds: number}
+		| {type: 'AUTHED'; expiresInSeconds: number}
 		| {type: 'SUBSCRIBED'; roomId: string}
 		| {type: 'UNSUBSCRIBED'; roomId: string}
 		| {type: 'ACK'; roomId: string; clientId: string; message: ChatMessage}
@@ -39,6 +40,7 @@ export type ServerFrame =
 		| {type: 'PONG'};
 
 export type ClientFrame =
+		| {type: 'AUTH'; accessToken: string}
 		| {type: 'SUBSCRIBE'; roomId: string}
 		| {type: 'UNSUBSCRIBE'; roomId: string}
 		| {type: 'SEND'; roomId: string; content: string; clientId: string}

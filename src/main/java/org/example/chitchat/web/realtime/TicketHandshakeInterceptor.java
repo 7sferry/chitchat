@@ -4,7 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketPresenter;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketRequest;
 import org.example.chitchat.core.realtime.redeem.RedeemTicketUseCase;
-import org.example.chitchat.domain.session.AuthPrincipal;
+import org.example.chitchat.domain.session.AccessGrant;
 import org.jspecify.annotations.NonNull;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
@@ -24,7 +24,7 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 public class TicketHandshakeInterceptor implements HandshakeInterceptor{
-	public static final String PRINCIPAL_ATTRIBUTE = "chitchat.principal";
+	public static final String GRANT_ATTRIBUTE = "chitchat.grant";
 	private static final String TICKET_PARAM = "ticket";
 
 	private final RedeemTicketUseCase redeemTicketUseCase;
@@ -35,11 +35,11 @@ public class TicketHandshakeInterceptor implements HandshakeInterceptor{
 		String ticket = UriComponentsBuilder.fromUri(request.getURI()).build().getQueryParams().getFirst(TICKET_PARAM);
 		HandshakePresenter presenter = new HandshakePresenter();
 		redeemTicketUseCase.execute(new RedeemTicketRequest(ticket), presenter);
-		if(presenter.principal == null){
+		if(presenter.grant == null){
 			response.setStatusCode(HttpStatus.UNAUTHORIZED);
 			return false;
 		}
-		attributes.put(PRINCIPAL_ATTRIBUTE, presenter.principal);
+		attributes.put(GRANT_ATTRIBUTE, presenter.grant);
 		return true;
 	}
 
@@ -49,16 +49,16 @@ public class TicketHandshakeInterceptor implements HandshakeInterceptor{
 	}
 
 	private static final class HandshakePresenter implements RedeemTicketPresenter{
-		private AuthPrincipal principal;
+		private AccessGrant grant;
 
 		@Override
-		public void present(AuthPrincipal principal){
-			this.principal = principal;
+		public void present(AccessGrant grant){
+			this.grant = grant;
 		}
 
 		@Override
 		public void presentRejected(){
-			this.principal = null;
+			this.grant = null;
 		}
 	}
 }

@@ -6,6 +6,7 @@ package org.example.chitchat.web.realtime;
  ************************/
 
 public enum InboundFrameType{
+	AUTH,
 	SUBSCRIBE,
 	UNSUBSCRIBE,
 	SEND,

@@ -14,8 +14,10 @@ import org.example.chitchat.core.tools.IdGenerator;
 import org.example.chitchat.core.tools.InviteCodeGenerator;
 import org.example.chitchat.core.tools.PasswordTool;
 import org.example.chitchat.core.tools.TokenProcessor;
+import org.example.chitchat.core.tools.TokenRevocation;
 import org.example.chitchat.gateway.cache.RedisCacheHandler;
 import org.example.chitchat.gateway.realtime.RedisChatPublisher;
+import org.example.chitchat.gateway.realtime.RedisTokenRevocation;
 import org.example.chitchat.web.tools.Argon2PasswordTool;
 import org.example.chitchat.web.tools.JwtTokenParser;
 import org.example.chitchat.web.tools.JwtTokenProcessor;
@@ -85,6 +87,11 @@ public class ToolConfig{
 	@Bean
 	ChatPublisher chatPublisher(StringRedisTemplate redisTemplate, ObjectMapper objectMapper){
 		return new RedisChatPublisher(redisTemplate, objectMapper);
+	}
+
+	@Bean
+	TokenRevocation tokenRevocation(StringRedisTemplate redisTemplate){
+		return new RedisTokenRevocation(redisTemplate);
 	}
 
 	@Bean

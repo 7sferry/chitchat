@@ -3,6 +3,7 @@
  * on Desember 2026     *
  ************************/
 
+import {getAccessToken} from '@/core/auth/tokenStore';
 import {env} from '@/core/config/env';
 import {httpClient} from '@/core/http/httpClient';
 
@@ -11,5 +12,12 @@ export const authApi = {
 			httpClient.post<{id: string}>('/auth/register', {username, displayName, password}),
 	login: (username: string, password: string) =>
 			httpClient.post<{accessToken: string}>('/auth/login', {username, password}),
-	logout: () => fetch(`${env.apiBaseUrl}/auth/logout`, {method: 'POST', credentials: 'include'}),
+	logout: () => {
+		const accessToken = getAccessToken();
+		return fetch(`${env.apiBaseUrl}/auth/logout`, {
+			method: 'POST',
+			credentials: 'include',
+			headers: accessToken ? {Authorization: `Bearer ${accessToken}`} : undefined,
+		});
+	},
 };

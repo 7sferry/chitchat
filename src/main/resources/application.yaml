@@ -29,8 +29,11 @@ server:
   port: ${SERVER_PORT:8280}
   servlet:
     context-path: /api
-  forward-headers-strategy: native
   shutdown: graceful
+  request:
+    header:
+      forwarded:
+        strategy:
 
 management:
   endpoints:

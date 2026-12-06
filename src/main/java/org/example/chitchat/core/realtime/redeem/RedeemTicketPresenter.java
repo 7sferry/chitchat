@@ -1,6 +1,6 @@
 package org.example.chitchat.core.realtime.redeem;
 
-import org.example.chitchat.domain.session.AuthPrincipal;
+import org.example.chitchat.domain.session.AccessGrant;
 
 /************************
  * Made by [MR Ferry™]  *
@@ -8,7 +8,7 @@ import org.example.chitchat.domain.session.AuthPrincipal;
  ************************/
 
 public interface RedeemTicketPresenter{
-	void present(AuthPrincipal principal);
+	void present(AccessGrant grant);
 
 	void presentRejected();
 }

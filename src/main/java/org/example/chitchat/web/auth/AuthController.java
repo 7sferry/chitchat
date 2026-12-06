@@ -11,6 +11,7 @@ import org.example.chitchat.core.auth.refresh.RefreshUseCase;
 import org.example.chitchat.core.auth.register.RegisterRequest;
 import org.example.chitchat.core.auth.register.RegisterResponse;
 import org.example.chitchat.core.auth.register.RegisterUseCase;
+import org.example.chitchat.web.config.JwtAuthenticationFilter;
 import org.example.chitchat.web.tools.ResponseHolder;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -62,8 +64,9 @@ public class AuthController{
 	}
 
 	@PostMapping("/logout")
-	public ResponseEntity<Void> logout(@CookieValue(value = RefreshCookieFactory.COOKIE_NAME, required = false) String refreshToken){
-		logoutUseCase.execute(new LogoutRequest(refreshToken), () -> {
+	public ResponseEntity<Void> logout(@CookieValue(value = RefreshCookieFactory.COOKIE_NAME, required = false) String refreshToken,
+	                                   @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization){
+		logoutUseCase.execute(new LogoutRequest(refreshToken, JwtAuthenticationFilter.bearerToken(authorization)), () -> {
 		});
 		return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookieFactory.clear()).build();
 	}

@@ -6,21 +6,24 @@ This walks through one real-time connection from the moment the SPA opens it to 
 
 | Side | File | Job |
 |---|---|---|
-| SPA | `web/src/core/realtime/chatSocket.ts` | One socket per browser tab: gets a ticket, connects, reconnects with backoff, resubscribes, pings |
+| SPA | `web/src/core/realtime/chatSocket.ts` | One socket per browser tab: gets a ticket, connects, reconnects with backoff, resubscribes, pings, renews with `AUTH` before the token expires |
 | SPA | `web/src/core/realtime/frames.ts` | Frame types (`ClientFrame`, `ServerFrame`) |
 | SPA | `web/src/features/rooms/ChatLayout.tsx` | Starts and stops the socket, subscribes to every room in the sidebar, counts unread messages |
 | SPA | `web/src/features/rooms/RoomPage.tsx` | Sends messages, shows pending, acked and failed bubbles, merges live frames with history |
 | nginx | `web/nginx.conf` (`location = /api/ws`) | Upgrades the connection and sends it to any node (`least_conn`); 1 h read timeout |
-| Node | `web/realtime/TicketController` | `POST /api/ws-ticket`: issues a one-time ticket |
-| Node | `web/realtime/TicketHandshakeInterceptor` | Redeems the ticket during the HTTP upgrade and attaches the user to the socket |
-| Node | `web/config/RealtimeConfig` | Registers `/ws`, origin check, 16 KB frame limit, 90 s idle timeout, Redis `PSUBSCRIBE` |
-| Node | `web/realtime/ChatWebSocketHandler` | Parses client frames and calls the use cases |
-| Node | `web/realtime/ChatSessionRegistry` | This node's open sockets and which rooms each one subscribed to |
+| Node | `web/realtime/TicketController` | `POST /api/ws-ticket`: issues a one-time ticket for a valid, unrevoked access token |
+| Node | `web/realtime/TicketHandshakeInterceptor` | Redeems the ticket during the HTTP upgrade; no valid ticket, no socket |
+| Node | `web/config/RealtimeConfig` | Registers `/ws`, origin check, 16 KB frame limit, 90 s idle timeout, Redis `PSUBSCRIBE chitchat:chat:room:*` and `SUBSCRIBE chitchat:auth:revoked` |
+| Node | `web/realtime/ChatWebSocketHandler` | Binds the socket to the ticket's grant, then parses client frames and calls the use cases |
+| Node | `web/realtime/ChatSessionRegistry` | This node's open sockets: each one's access grant (user, token `jti`, expiry), its rooms, and an index from `jti` to sockets |
+| Node | `web/realtime/SocketExpirySweeper` | Every 1 s, closes sockets whose token expired. Every 5 s, closes sockets whose token was revoked (backstop for a missed broadcast) |
+| Node | `gateway/realtime/RedisTokenRevocation` | Logout's `SET chitchat:auth:revoked:<jti>` + `PUBLISH chitchat:auth:revoked`, and the lookups |
+| Node | `web/realtime/RedisTokenRevokedSubscriber` | Receives revoked `jti`s and closes this node's sockets on them |
 | Node | `gateway/realtime/RedisChatPublisher` | `PUBLISH chitchat:chat:room:<roomId>` (after the DB commit) |
 | Node | `web/realtime/RedisChatSubscriber` | Receives every room event from Redis and hands it to the registry |
-| Core | `core/realtime/{ticket,redeem}`, `core/room/subscribe`, `core/message/{send,typing,read}`, `core/room/{join,leave}` | Auth, membership checks, saving, and building `ChatEvent`s |
+| Core | `core/realtime/{ticket,redeem,authenticate}`, `core/auth/logout`, `core/room/subscribe`, `core/message/{send,typing,read}`, `core/room/{join,leave}` | Auth, membership checks, saving, and building `ChatEvent`s |
 
-A node keeps only **its own open sockets** in memory (see [why not Redis](#why-the-registry-is-in-memory-and-not-in-redis)). Everything shared lives in Redis (tickets, membership cache, the Pub/Sub broker) and Postgres (messages, members), which is why any node can serve any user.
+A node keeps only **its own open sockets** in memory (see [why not Redis](#why-the-registry-is-in-memory-and-not-in-redis)). Everything shared lives in Redis (tickets, revoked token ids, membership cache, the Pub/Sub broker) and Postgres (messages, members), which is why any node can serve any user.
 
 ## 1. Connecting
 
@@ -30,21 +33,25 @@ Browsers can't put an `Authorization` header on a WebSocket, and putting the JWT
 SPA                          nginx            node-1                 Redis              node-2
  │ POST /api/ws-ticket         │                 │                      │                   │
  │ Authorization: Bearer …  ──►│────────────────►│ JWT filter: verify   │                   │
- │                             │                 │ SET chitchat:ws:ticket:<t> = principal EX 30
+ │                             │                 │ EXISTS chitchat:auth:revoked:<jti> ─►│ no │
+ │                             │                 │ SET chitchat:ws:ticket:<t> = grant EX 30 │
  │◄── {ticket, expiresIn: 30} ─│◄────────────────│─────────────────────►│                   │
  │                             │                 │                      │                   │
  │ GET /api/ws?ticket=<t>      │                 │                      │                   │
  │ Upgrade: websocket       ──►│── least_conn may pick a different node ─────────────────►│
  │                             │                 │                      │◄── GETDEL ticket ─│ TicketHandshakeInterceptor
- │                             │                 │                      │─── principal ────►│ Origin in APP_WS_ALLOWED_ORIGINS?
- │◄── 101 Switching Protocols ─│◄─────────────────────────────────────────────────────────│ principal → session attributes
- │◄── {type: WELCOME, nodeId: "node-2", userId} ───────────────────────────────────────────│ registry.register(session)
+ │                             │                 │                      │◄── EXISTS revoked │ Origin in APP_WS_ALLOWED_ORIGINS?
+ │◄── 101 Switching Protocols ─│◄─────────────────────────────────────────────────────────│
+ │                             │                 │                      │                   │ register socket under jti
+ │                             │                 │                      │◄── EXISTS revoked │ (again, after registering)
+ │◄── {type: WELCOME, nodeId: "node-2", userId, expiresInSeconds} ─────────────────────────│
 ```
 
 - The ticket can be issued on one node and redeemed on another, because it lives in Redis.
-- `GETDEL` reads and deletes the ticket in one atomic step, so it works exactly once even if two nodes race for it. A missing, expired or reused ticket gets **401** and no socket. A foreign `Origin` gets **403**.
-- The principal (`userId`, `username`, `displayName`) is copied into the socket's attributes. From then on every frame on that socket is handled as that user. No token is checked again on this socket (see [Socket auth lifetime](#socket-auth-lifetime)).
-- `afterConnectionEstablished` registers the socket in `ChatSessionRegistry` and sends `WELCOME`. The SPA shows "Connected to node-N" from `WELCOME.nodeId`.
+- `GETDEL` reads and deletes the ticket in one atomic step, so it works exactly once even if two nodes race for it. A missing, used, expired or revoked ticket gets **401** and no socket is ever opened. A foreign `Origin` gets **403**.
+- The ticket stores an `AccessGrant`: the principal (`userId`, `username`, `displayName`), the access token's `jti` and its expiry. `/ws-ticket` refuses an expired, unidentified or revoked token, and redeeming refuses a grant that expired or was revoked while the ticket waited.
+- `afterConnectionEstablished` registers the socket in `ChatSessionRegistry` under its grant, then checks the revoked list once more. A logout that broadcast between the redeem and the registration found no socket to close, but its Redis key is already set, so this check catches it and closes the socket right after the upgrade.
+- From then on every frame on that socket is handled as that user, until the token's expiry (see [Socket auth lifetime](#socket-auth-lifetime)). The SPA shows "Connected to node-N" from `WELCOME.nodeId`.
 
 ## 2. Subscribing to rooms
 
@@ -183,12 +190,13 @@ If the first page doesn't fill the viewport, there's nothing to scroll, so the p
 | Client `PING` → server `PONG` | every 25 s | Keeps the socket from looking idle to the server and nginx |
 | Server idle timeout | 90 s | Drops dead clients that stopped pinging |
 | nginx `proxy_read_timeout` | 1 h | Upper bound for one proxied connection |
+| Renew with `AUTH` | 30 s before the access token expires | Keeps the socket past its token's expiry without reconnecting ([details](#socket-auth-lifetime)) |
 | Reconnect backoff | 0.5 s × 2ⁿ, max 15 s, plus up to 0.5 s jitter | Spreads out reconnect storms when a node dies |
 
-When the socket closes for any reason (node stopped, network blip, slow-client kick), `chatSocket` does this:
+When the socket closes for any reason (node stopped, network blip, slow-client kick, access token expired or revoked), `chatSocket` does this:
 
 ```
-close → status "connecting" → wait (backoff) → POST /ws-ticket (a fresh ticket; access token refreshed if needed)
+close → status "connecting" → wait (backoff) → POST /ws-ticket (a fresh ticket; access token refreshed on a 401)
       → new WebSocket (nginx may pick any healthy node) → WELCOME
       → resubscribe every remembered room → RoomPage reloads the latest history page and merges by id
       → RoomPage reloads the member list (read cursors) and resends its outbox (same clientIds)
@@ -297,17 +305,80 @@ Beyond that, if live delivery must not lose messages, swap Pub/Sub for a log the
 
 ## Socket auth lifetime
 
-Authentication happens **once, at the handshake**. After that the socket is trusted for its whole life:
+**A socket lives as long as the access token behind it**, unless the client hands it a fresher one or the token is revoked. No session id is involved: the JWT's own `exp` is the clock and its `jti` is the handle for revoking it.
 
-- The access token used to get the ticket expires after 15 min, but the socket stays open. That's normal and intended.
-- Logging out in the SPA (`ChatLayout` unmount → `chatSocket.stop()`) closes **that tab's** socket.
-- But revoking a refresh session (logout in another browser, an admin killing a session, a stolen token being revoked) does **not** reach sockets that are already open. Example: alice is logged in on her laptop and her phone. She logs out on the laptop, which revokes the laptop's refresh session in Postgres and Redis. Any other socket opened with a ticket from that session (another laptop tab, say) keeps receiving messages and can keep sending until it disconnects. Only then does its reconnect fail, because `/ws-ticket` needs a valid access token and the refresh now returns 401.
-- What *is* enforced live: room membership. `SEND`, `SUBSCRIBE`, `TYPING` and `READ` re-check membership every time, and `MEMBER_LEFT` unsubscribes the leaver's sockets on every node.
+```
+SPA (chatSocket)                                 node (any)
+  POST /ws-ticket (Bearer, jti J, exp = T) ───►  ticket → {principal, J, T}
+  connect ?ticket= ───────────────────────────►  grants[socket] = {user, J, T}, tokenSessions[J] += socket
+  ◄── WELCOME {expiresInSeconds: T − now}
+  timer at (T − 30 s):
+    POST /auth/refresh → new access token (jti J', exp = T')
+    {type: AUTH, accessToken} ─────────────────►  verify JWT, not revoked
+                                                  same userId as the socket? else ERROR FORBIDDEN
+                                                  grants[socket] = {J', T'}, moved from J to J' in the index
+  ◄── AUTHED {expiresInSeconds: T' − now}         (timer re-armed for T' − 30 s)
 
-Ways to tie a socket to its token without putting a login-session id in the JWT:
+  no AUTH before T (tab asleep, refresh failed):
+                                                  inbound frame after T → close 4401
+                                                  outbound event after T → close 4401 instead of sending
+                                                  SocketExpirySweeper (every 1 s) → close 4401
+  ◄── close 4401 "Access token expired"
+  reconnect: POST /ws-ticket → 401 → refresh
+       refresh ok → new ticket → new socket → WELCOME (history reload as usual)
+       refresh 401 → session-expired event → login page
+```
 
-1. **Expire the socket with its access token.** Copy the access token's `exp` into the ticket. The node closes the socket when `exp` passes, unless the client has sent a fresher access token in an `AUTH {accessToken}` frame. The SPA already refreshes access tokens, so it re-authenticates in place, with no reconnect and no history reload. A revoked login can't refresh, so its sockets die within one access-token lifetime (≤ 15 min).
-2. **Revoke a single access token.** Give every access token a random `jti`, which is per token and changes on every refresh, so it doesn't link a login's tokens together. To revoke, store `jti` in a Redis denylist with TTL = the token's remaining lifetime and `PUBLISH` it. Nodes close sockets whose current `jti` matches. `JwtAuthenticationFilter` can check the same denylist, which also closes the REST gap.
+Why 30 s before expiry: `/auth/refresh` hands back the cached access token while it has more than 45 s left. At 30 s left the cache has moved on, so the refresh returns a genuinely new token.
+
+### Logout closes the login's sockets
+
+```
+tab A: POST /auth/logout (refresh cookie, Bearer = tab A's token)
+node-1: cached access token of this login (chitchat:session:access:<refresh hash>) → jti J
+        tab A's bearer token → jti J (usually the same token; revoked too if it differs)
+        delete the refresh session (Postgres + cache)
+        SET chitchat:auth:revoked:J 1 EX <seconds until J's exp>
+        PUBLISH chitchat:auth:revoked J
+every node: tokenSessions[J] → close 4401 "Access token revoked"
+tab B (same browser, socket on node-3): closed → refresh → no cookie → 401 → login page
+```
+
+- **Tabs of one browser share a token.** Refresh returns the cached token, so they all hold `J` and all close.
+- **Other devices are separate logins** with their own tokens, so they stay connected.
+- **A stolen copy of `J`** is closed too, and can't open a new socket: `/ws-ticket` refuses it, and so does the handshake for a ticket issued before the logout.
+- **A missed broadcast** (a node reconnecting to Redis at that moment) is caught by the sweeper's 5 s check, which reads the revoked keys of all its sockets' `jti`s in one `MGET`.
+- **The revoked key expires with the token**, so the list never grows past the tokens that are still alive.
+
+### What logout can't find
+
+Logout knows two tokens: the one cached for the login, and the bearer of the tab that logs out. A tab holding an **older** token isn't closed until that token expires. It happens in two ways:
+
+1. **The cache rolled over.** The cached token is dropped 45 s before it expires, so a tab can be on the previous token for at most those 45 s. That tab also renews within 30 s, so this gap is negligible.
+2. **The refresh token rotated.** Refresh tokens rotate in their last 7 days (`APP_TOKEN_ROTATION_BEFORE_EXPIRE`), and rotation starts a new cache entry. An example, with 15-minute access tokens:
+
+```
+day 24, 10:00  tab A and tab B are open, both on access token T1 (jti J1, exp 10:15)
+               cached under refresh token R1
+10:05          tab A reloads → POST /auth/refresh with R1 → rotation is due
+               new refresh token R2 (cookie updated for the whole browser)
+               new access token T2 (jti J2), cached under R2; R1's cache entry is dropped
+               tab A connects with T2. tab B's socket is still on T1 and only renews at 10:14:30
+10:06          tab A logs out: cookie R2 → cached T2 → revoke J2; bearer T2 → J2 again
+               nothing points at J1 any more → tab B's socket stays open (and T1 could still get tickets)
+10:14:30       tab B tries to renew: refresh with R2 → session deleted → 401 → login page
+               (at the latest its socket closes at 10:15, when T1 expires)
+```
+
+So in the rare case a login's refresh token rotated while one tab kept an older socket open, that one socket lives up to one more access-token lifetime (≤ 15 min). Closing it too would mean keeping a small set of each login's live `jti`s in Redis and carrying it across rotations.
+
+### What this gives
+
+- **Logout closes every socket of that login at once**, on every node, without a session id in the JWT and with no per-frame lookups: frames are checked against the in-memory grant, and Redis is read only when issuing and redeeming a ticket, on `AUTH`, and by the 5 s sweep.
+- **No disruption for a normal tab.** Renewal happens on the open socket, with no reconnect and no history reload. If a renewal is missed (laptop asleep), the socket closes with `4401` and the normal reconnect path takes over.
+- `AUTH` only accepts a token of the same user. Room membership is still checked live on `SEND`, `SUBSCRIBE`, `TYPING` and `READ`, and `MEMBER_LEFT` unsubscribes the leaver's sockets on every node.
+
+Not covered: REST. `JwtAuthenticationFilter` doesn't read the revoked list, so a revoked token keeps working for HTTP calls until it expires. Checking `chitchat:auth:revoked:<jti>` there would close that, at one Redis `EXISTS` per request. There is also no "log out everywhere"; that would need a per-user cutoff time instead (reject tokens issued before it).
 
 ## Failure cases at a glance
 
@@ -317,7 +388,10 @@ Ways to tie a socket to its token without putting a login-session id in the JWT:
 | Another node dies | Nothing | Events still reach the surviving nodes through Redis |
 | Redis restarts | Sends fail with `SERVER_ERROR` while it's down. Live events during the restart are lost | Spring reconnects the listener. Missed messages show up at the next reconnect or room open |
 | Postgres down | `SEND` returns `ERROR SERVER_ERROR` and the bubble shows the error | Nothing is published without a saved row |
-| Ticket expired or reused | Handshake returns 401 and the client retries with a new ticket | Backoff loop |
+| Ticket expired, reused or revoked | Handshake returns 401 and the client retries with a new ticket | Backoff loop |
+| Access token expired without `AUTH` | Socket closes with `4401` | Reconnect with a fresh ticket, or the login page if the refresh fails |
+| Logout in another tab of the same browser | Socket closes with `4401` "Access token revoked" | Refresh fails (no cookie), login page |
+| A node misses the revocation broadcast | Its socket on the revoked token stays open for up to 5 s more | The sweeper's revoked-key check |
 | Client too slow to read | Its socket is closed by the decorator | Reconnect and history reload |
 | Malformed frame | `ERROR BAD_FRAME` | Socket stays open |
 | Connection drops after `SEND`, before `ACK` | Bubble shows "Sending…" until the reconnect, then the real message | History confirms it by `clientId`, or the outbox resends it and the server dedupes |

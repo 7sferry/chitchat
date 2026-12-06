@@ -11,6 +11,14 @@ import {roomApi} from './roomApi';
 import type {ChatOutletContext, Room} from './types';
 import {useSocketState} from './useSocketState';
 
+const JOIN_PATH = /\/join\/([^/?#\s]+)/;
+
+function inviteCodeFrom(input: string): string {
+	const text = input.trim();
+	const fromLink = JOIN_PATH.exec(text)?.[1];
+	return fromLink ? decodeURIComponent(fromLink) : text;
+}
+
 export function ChatLayout() {
 	const {user, logout} = useAuth();
 	const navigate = useNavigate();
@@ -19,6 +27,8 @@ export function ChatLayout() {
 	const [rooms, setRooms] = useState<Room[]>([]);
 	const [unread, setUnread] = useState<Record<string, number>>({});
 	const [name, setName] = useState('');
+	const [invite, setInvite] = useState('');
+	const [joining, setJoining] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -79,6 +89,24 @@ export function ChatLayout() {
 		}
 	}
 
+	async function joinRoom(event: FormEvent) {
+		event.preventDefault();
+		const code = inviteCodeFrom(invite);
+		if (!code) return;
+		setError(null);
+		setJoining(true);
+		try {
+			const room = await roomApi.join(code);
+			upsertRoom(room);
+			setInvite('');
+			navigate(`/rooms/${room.id}`);
+		} catch (e) {
+			setError(e instanceof Error ? e.message : 'Could not join the room');
+		} finally {
+			setJoining(false);
+		}
+	}
+
 	return (
 			<div className="chat-layout">
 				<aside className="sidebar">
@@ -97,9 +125,13 @@ export function ChatLayout() {
 						<input placeholder="New room name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)}/>
 						<button type="submit" disabled={!name.trim()}>Create</button>
 					</form>
+					<form className="join-room" onSubmit={joinRoom}>
+						<input placeholder="Invite link or code" value={invite} onChange={(e) => setInvite(e.target.value)}/>
+						<button type="submit" disabled={!invite.trim() || joining}>{joining ? 'Joining…' : 'Join'}</button>
+					</form>
 					{error && <p className="error small">{error}</p>}
 					<nav className="room-list">
-						{rooms.length === 0 && <p className="muted small">No rooms yet. Create one or open an invite link.</p>}
+						{rooms.length === 0 && <p className="muted small">No rooms yet. Create one, or paste an invite link or code above.</p>}
 						{rooms.map((room) => (
 								<NavLink key={room.id} to={`/rooms/${room.id}`} className="room-link">
 									<span className="room-name">{room.name}</span>
