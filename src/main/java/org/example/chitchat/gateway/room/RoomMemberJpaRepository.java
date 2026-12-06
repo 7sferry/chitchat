@@ -17,17 +17,27 @@ import java.util.Optional;
  ************************/
 
 public interface RoomMemberJpaRepository extends JpaRepository<RoomMemberJpa, String>{
-	boolean existsByRoomIdAndUserId(String roomId, String userId);
+	@Query("""
+			select count(m) > 0 from RoomMemberJpa m join RoomJpa r on r.id = m.roomId
+			where m.roomId = :roomId and m.userId = :userId and r.deletedAt is null
+			""")
+	boolean isActiveMember(@Param("roomId") String roomId, @Param("userId") String userId);
 
 	@Transactional
 	@Modifying
 	@Query(value = """
-			insert into room_members (id, room_id, user_id, joined_at)
-			values (:id, :roomId, :userId, :joinedAt)
+			insert into room_members (id, room_id, user_id, joined_at, role)
+			values (:id, :roomId, :userId, :joinedAt, :role)
 			on conflict (room_id, user_id) do nothing
 			""", nativeQuery = true)
 	int insertIfAbsent(@Param("id") String id, @Param("roomId") String roomId, @Param("userId") String userId,
-	                   @Param("joinedAt") Instant joinedAt);
+	                   @Param("joinedAt") Instant joinedAt, @Param("role") String role);
+
+	@Transactional
+	@Modifying
+	@Query(value = "update room_members set role = :role where room_id = :roomId and user_id = :userId and role <> :role",
+			nativeQuery = true)
+	int setRole(@Param("roomId") String roomId, @Param("userId") String userId, @Param("role") String role);
 
 	@Transactional
 	@Modifying
@@ -45,7 +55,7 @@ public interface RoomMemberJpaRepository extends JpaRepository<RoomMemberJpa, St
 
 	@Query("""
 			select new org.example.chitchat.domain.room.RoomMember(u.id, u.username, u.displayName, m.joinedAt,
-				m.lastReadMessageId)
+				m.lastReadMessageId, m.role)
 			from RoomMemberJpa m join UserJpa u on u.id = m.userId
 			where m.roomId = :roomId
 			order by m.joinedAt
@@ -54,7 +64,7 @@ public interface RoomMemberJpaRepository extends JpaRepository<RoomMemberJpa, St
 
 	@Query("""
 			select new org.example.chitchat.domain.room.RoomMember(u.id, u.username, u.displayName, m.joinedAt,
-				m.lastReadMessageId)
+				m.lastReadMessageId, m.role)
 			from RoomMemberJpa m join UserJpa u on u.id = m.userId
 			where m.roomId = :roomId and m.userId = :userId
 			""")

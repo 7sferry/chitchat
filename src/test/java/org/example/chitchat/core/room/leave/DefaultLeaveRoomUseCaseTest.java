@@ -9,6 +9,7 @@ import org.example.chitchat.domain.chat.ChatEvent;
 import org.example.chitchat.domain.common.exception.ConflictException;
 import org.example.chitchat.domain.message.ChatMessage;
 import org.example.chitchat.domain.message.MessageKind;
+import org.example.chitchat.domain.room.MemberRole;
 import org.example.chitchat.domain.room.Room;
 import org.example.chitchat.domain.room.RoomMember;
 import org.junit.jupiter.api.Test;
@@ -57,9 +58,9 @@ class DefaultLeaveRoomUseCaseTest{
 	@Test
 	void removesTheMemberThenWritesAndAnnouncesALeftMessage(){
 		LeaveRoomPresenter presenter = mock(LeaveRoomPresenter.class);
-		given(roomGateway.findById("r-gym")).willReturn(Optional.of(new Room("r-gym", "Gym", "01JCOACH", "GYMGYMGYM2", Instant.now())));
+		given(roomGateway.findById("r-gym")).willReturn(Optional.of(new Room("r-gym", "Gym", "01JCOACH", "GYMGYMGYM2", false, Instant.now(), null)));
 		given(roomGateway.findMember("r-gym", "01JBAYU"))
-				.willReturn(Optional.of(new RoomMember("01JBAYU", "bayu", "Bayu", Instant.now(), "01JMSG7")));
+				.willReturn(Optional.of(new RoomMember("01JBAYU", "bayu", "Bayu", Instant.now(), "01JMSG7", MemberRole.ADMIN)));
 		given(idGenerator.generateId()).willReturn("01JMSGLEFT");
 
 		useCase.execute(new LeaveRoomRequest("01JBAYU", "r-gym"), presenter);
@@ -80,8 +81,8 @@ class DefaultLeaveRoomUseCaseTest{
 	}
 
 	@Test
-	void theOwnerCannotLeave(){
-		given(roomGateway.findById("r-gym")).willReturn(Optional.of(new Room("r-gym", "Gym", "01JCOACH", "GYMGYMGYM2", Instant.now())));
+	void theSuperAdminCannotLeave(){
+		given(roomGateway.findById("r-gym")).willReturn(Optional.of(new Room("r-gym", "Gym", "01JCOACH", "GYMGYMGYM2", false, Instant.now(), null)));
 
 		assertThatThrownBy(() -> useCase.execute(new LeaveRoomRequest("01JCOACH", "r-gym"), mock(LeaveRoomPresenter.class)))
 				.isInstanceOf(ConflictException.class);

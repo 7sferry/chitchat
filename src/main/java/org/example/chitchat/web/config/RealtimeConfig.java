@@ -58,6 +58,7 @@ public class RealtimeConfig implements WebSocketConfigurer{
 		RedisMessageListenerContainer container = new RedisMessageListenerContainer();
 		container.setConnectionFactory(connectionFactory);
 		container.addMessageListener(subscriber, new PatternTopic(ChatChannel.PATTERN));
+		container.addMessageListener(subscriber, new PatternTopic(ChatChannel.USER_PATTERN));
 		container.addMessageListener(revokedSubscriber, new ChannelTopic(RevokedTokenChannel.NAME));
 		return container;
 	}

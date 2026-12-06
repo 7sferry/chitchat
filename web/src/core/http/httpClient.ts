@@ -73,4 +73,7 @@ async function request<T>(path: string, options: RequestOptions = {}, isRetry = 
 export const httpClient = {
 	get: <T>(path: string, signal?: AbortSignal) => request<T>(path, {method: 'GET', signal}),
 	post: <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>(path, {method: 'POST', body, signal}),
+	put: <T>(path: string, body?: unknown) => request<T>(path, {method: 'PUT', body}),
+	patch: <T>(path: string, body?: unknown) => request<T>(path, {method: 'PATCH', body}),
+	delete: <T>(path: string) => request<T>(path, {method: 'DELETE'}),
 };

@@ -26,6 +26,11 @@ import org.example.chitchat.core.realtime.ticket.IssueTicketUseCase;
 import org.example.chitchat.core.room.InviteCodeIssuer;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomMembership;
+import org.example.chitchat.core.room.RoomNotifier;
+import org.example.chitchat.core.room.admin.DefaultSetAdminUseCase;
+import org.example.chitchat.core.room.admin.SetAdminUseCase;
+import org.example.chitchat.core.room.delete.DefaultDeleteRoomUseCase;
+import org.example.chitchat.core.room.delete.DeleteRoomUseCase;
 import org.example.chitchat.core.room.create.CreateRoomUseCase;
 import org.example.chitchat.core.room.create.DefaultCreateRoomUseCase;
 import org.example.chitchat.core.room.detail.DefaultRoomDetailUseCase;
@@ -38,6 +43,14 @@ import org.example.chitchat.core.room.leave.DefaultLeaveRoomUseCase;
 import org.example.chitchat.core.room.leave.LeaveRoomUseCase;
 import org.example.chitchat.core.room.list.DefaultListRoomsUseCase;
 import org.example.chitchat.core.room.list.ListRoomsUseCase;
+import org.example.chitchat.core.room.request.DefaultListJoinRequestsUseCase;
+import org.example.chitchat.core.room.request.DefaultListMyJoinRequestsUseCase;
+import org.example.chitchat.core.room.request.DefaultResolveJoinRequestUseCase;
+import org.example.chitchat.core.room.request.ListJoinRequestsUseCase;
+import org.example.chitchat.core.room.request.ListMyJoinRequestsUseCase;
+import org.example.chitchat.core.room.request.ResolveJoinRequestUseCase;
+import org.example.chitchat.core.room.settings.DefaultUpdateRoomSettingsUseCase;
+import org.example.chitchat.core.room.settings.UpdateRoomSettingsUseCase;
 import org.example.chitchat.core.room.subscribe.DefaultSubscribeRoomUseCase;
 import org.example.chitchat.core.room.subscribe.SubscribeRoomUseCase;
 import org.example.chitchat.core.session.SessionCache;
@@ -116,9 +129,40 @@ public class UseCaseConfig{
 	}
 
 	@Bean
-	JoinRoomUseCase joinRoomUseCase(RoomGateway roomGateway, MessageGateway messageGateway, ChatPublisher chatPublisher,
-	                                IdGenerator idGenerator){
-		return new DefaultJoinRoomUseCase(roomGateway, messageGateway, chatPublisher, idGenerator);
+	JoinRoomUseCase joinRoomUseCase(RoomGateway roomGateway, RoomNotifier roomNotifier, IdGenerator idGenerator){
+		return new DefaultJoinRoomUseCase(roomGateway, roomNotifier, idGenerator);
+	}
+
+	@Bean
+	DeleteRoomUseCase deleteRoomUseCase(RoomGateway roomGateway, RoomMembership roomMembership, ChatPublisher chatPublisher){
+		return new DefaultDeleteRoomUseCase(roomGateway, roomMembership, chatPublisher);
+	}
+
+	@Bean
+	SetAdminUseCase setAdminUseCase(RoomGateway roomGateway, RoomMembership roomMembership, ChatPublisher chatPublisher){
+		return new DefaultSetAdminUseCase(roomGateway, roomMembership, chatPublisher);
+	}
+
+	@Bean
+	UpdateRoomSettingsUseCase updateRoomSettingsUseCase(RoomGateway roomGateway, RoomMembership roomMembership,
+	                                                    ChatPublisher chatPublisher){
+		return new DefaultUpdateRoomSettingsUseCase(roomGateway, roomMembership, chatPublisher);
+	}
+
+	@Bean
+	ListJoinRequestsUseCase listJoinRequestsUseCase(RoomGateway roomGateway, RoomMembership roomMembership){
+		return new DefaultListJoinRequestsUseCase(roomGateway, roomMembership);
+	}
+
+	@Bean
+	ListMyJoinRequestsUseCase listMyJoinRequestsUseCase(RoomGateway roomGateway){
+		return new DefaultListMyJoinRequestsUseCase(roomGateway);
+	}
+
+	@Bean
+	ResolveJoinRequestUseCase resolveJoinRequestUseCase(RoomGateway roomGateway, RoomMembership roomMembership,
+	                                                    RoomNotifier roomNotifier, ChatPublisher chatPublisher){
+		return new DefaultResolveJoinRequestUseCase(roomGateway, roomMembership, roomNotifier, chatPublisher);
 	}
 
 	@Bean

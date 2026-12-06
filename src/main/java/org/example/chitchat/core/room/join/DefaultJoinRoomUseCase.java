@@ -1,22 +1,22 @@
 package org.example.chitchat.core.room.join;
 
 import lombok.RequiredArgsConstructor;
-import org.example.chitchat.core.message.MessageGateway;
 import org.example.chitchat.core.room.RoomGateway;
+import org.example.chitchat.core.room.RoomNotifier;
 import org.example.chitchat.core.room.RoomView;
-import org.example.chitchat.core.tools.ChatPublisher;
 import org.example.chitchat.core.tools.IdGenerator;
 import org.example.chitchat.domain.chat.ChatEvent;
 import org.example.chitchat.domain.common.exception.InvalidInputException;
 import org.example.chitchat.domain.common.exception.NotFoundException;
-import org.example.chitchat.domain.message.ChatMessage;
-import org.example.chitchat.domain.message.MessageKind;
 import org.example.chitchat.domain.room.InviteCode;
+import org.example.chitchat.domain.room.JoinRequest;
+import org.example.chitchat.domain.room.MemberRole;
 import org.example.chitchat.domain.room.Room;
 import org.example.chitchat.domain.room.RoomMember;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 
 /************************
  * Made by [MR Ferry™]  *
@@ -26,8 +26,7 @@ import java.time.temporal.ChronoUnit;
 @RequiredArgsConstructor
 public class DefaultJoinRoomUseCase implements JoinRoomUseCase{
 	private final RoomGateway roomGateway;
-	private final MessageGateway messageGateway;
-	private final ChatPublisher chatPublisher;
+	private final RoomNotifier roomNotifier;
 	private final IdGenerator idGenerator;
 
 	@Override
@@ -38,17 +37,29 @@ public class DefaultJoinRoomUseCase implements JoinRoomUseCase{
 		InviteCode inviteCode = new InviteCode(request.inviteCode());
 		Room room = roomGateway.findByInviteCode(inviteCode.value())
 				.orElseThrow(() -> new NotFoundException("Invite link is invalid or has been revoked"));
-		if(!roomGateway.isMember(room.id(), request.userId())
-				&& roomGateway.addMember(room.id(), request.userId(), Instant.now().truncatedTo(ChronoUnit.MILLIS))){
-			roomGateway.findMember(room.id(), request.userId()).ifPresent(member -> announce(room.id(), member));
+		Optional<RoomMember> existing = roomGateway.findMember(room.id(), request.userId());
+		if(existing.isPresent()){
+			presenter.present(JoinRoomResponse.joined(RoomView.of(room, existing.get().role())));
+			return;
 		}
-		presenter.present(RoomView.of(room, request.userId()));
-	}
-
-	private void announce(String roomId, RoomMember member){
-		ChatMessage message = ChatMessage.membership(idGenerator.generateId(), roomId, member, MessageKind.JOINED,
-				member.joinedAt());
-		messageGateway.saveIfAbsent(message);
-		chatPublisher.publish(ChatEvent.memberJoined(member, message));
+		Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+		if(room.joinApproval()){
+			boolean created = roomGateway.addJoinRequest(idGenerator.generateId(), room.id(), request.userId(), now);
+			JoinRequest joinRequest = roomGateway.findJoinRequest(room.id(), request.userId())
+					.orElseThrow(() -> new NotFoundException("Room not found"));
+			if(created){
+				roomNotifier.toModerators(room.id(), ChatEvent.joinRequested(joinRequest));
+			}
+			presenter.present(JoinRoomResponse.pending(joinRequest));
+			return;
+		}
+		if(roomGateway.addMember(room.id(), request.userId(), now, MemberRole.MEMBER)){
+			roomGateway.findMember(room.id(), request.userId())
+					.ifPresent(member -> roomNotifier.announceJoined(room.id(), member));
+		}
+		roomGateway.findJoinRequest(room.id(), request.userId())
+				.filter(stale -> roomGateway.removeJoinRequest(stale.id()))
+				.ifPresent(stale -> roomNotifier.toModerators(room.id(), ChatEvent.joinRequestClosed(stale)));
+		presenter.present(JoinRoomResponse.joined(RoomView.of(room, MemberRole.MEMBER)));
 	}
 }

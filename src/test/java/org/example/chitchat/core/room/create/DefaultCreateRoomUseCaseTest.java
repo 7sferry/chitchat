@@ -6,6 +6,7 @@ import org.example.chitchat.core.room.RoomView;
 import org.example.chitchat.core.tools.IdGenerator;
 import org.example.chitchat.domain.common.exception.InvalidInputException;
 import org.example.chitchat.domain.room.InviteCode;
+import org.example.chitchat.domain.room.MemberRole;
 import org.example.chitchat.domain.room.Room;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -52,11 +53,12 @@ class DefaultCreateRoomUseCaseTest{
 
 		useCase.execute(new CreateRoomRequest("01JGILANG", "  Ngopi Sore "), presenter);
 
-		then(roomGateway).should().addMember(eq("01JROOMNGOPI"), eq("01JGILANG"), any(Instant.class));
+		then(roomGateway).should().addMember(eq("01JROOMNGOPI"), eq("01JGILANG"), any(Instant.class), eq(MemberRole.SUPER_ADMIN));
 		then(presenter).should().present(viewCaptor.capture());
 		thenSoftly(softly -> {
 			softly.then(viewCaptor.getValue().name()).isEqualTo("Ngopi Sore");
 			softly.then(viewCaptor.getValue().owner()).isTrue();
+			softly.then(viewCaptor.getValue().role()).isEqualTo(MemberRole.SUPER_ADMIN);
 			softly.then(viewCaptor.getValue().inviteCode()).isEqualTo("ABCDE12345");
 		});
 	}

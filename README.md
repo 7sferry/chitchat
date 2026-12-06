@@ -49,6 +49,7 @@ No node keeps anything another node needs. Every request can land on any node, w
 - **WebSocket tickets** live in Redis, so a ticket from node-1 opens a socket on node-2.
 - **Revoked access tokens** are listed in Redis and broadcast on `chitchat:auth:revoked`, so a logout on node-1 closes that login's sockets on node-2 and node-3.
 - **Live messages**: the node that receives a `SEND` saves the message to Postgres, then `PUBLISH`es it to `chitchat:chat:room:<roomId>`. Every node `PSUBSCRIBE`s to `chitchat:chat:room:*` and pushes the event to its own sockets that subscribed to that room.
+- **Events for one user** (join request approved or rejected, a new request for a room's admins) go to `chitchat:chat:user:<userId>`. Every node `PSUBSCRIBE`s to `chitchat:chat:user:*` and pushes them to that user's sockets, whether or not they subscribed to a room.
 
 ### Message flow across nodes
 
@@ -70,6 +71,9 @@ Redis Pub/Sub delivers at most once. A message is always saved before it is publ
 ## Chat features
 
 - **Joining**: open an invite link, or paste the link or just its code into **Invite link or code** in the sidebar.
+- **Roles**: the creator of a room is its **super admin**. Only the super admin can make a member an admin or remove an admin, turn join approval on or off, and delete the room. The super admin can't leave the room or lose the role. **Admins** can approve or reject join requests and see and renew the invite link. Members see the role tags in the member list, and a role change shows live everywhere.
+- **Join approval**: a per-room switch (**Approve joins** in the room header, off by default). When it is on, using the invite link creates a join request instead of a membership. The room's admins get the request live and approve or reject it. The requester sees it under **Waiting for approval** in the sidebar, and the room appears for them as soon as it is approved. A request can only be resolved once; when two admins click at the same time, the second gets 404. When approval is off, links join right away as before.
+- **Deleting a room**: the super admin's **Delete room** soft-deletes it (`rooms.deleted_at`). The room leaves everyone's list live. Its history, invite link and join requests stop working, and sending into it is refused. The rows stay in Postgres.
 - **Join and leave notices**: joining through an invite link or leaving a room writes a `JOINED` / `LEFT` message into the room, so "Alice joined the room" shows live and stays in the history.
 - **History paging**: opening a room loads the latest 50 messages. Scrolling near the top loads the 50 before the oldest one shown, keeping the scroll position, until the start of the conversation.
 - **Typing**: while you type, the SPA sends `TYPING` at most every 3 s. Others see "Alice is typing…" for 5 s after the last one, or until her message arrives. Nothing is stored.
@@ -138,7 +142,7 @@ The three nodes run the same image and differ only in `APP_NODE_ID`. Flyway migr
 
 ### 3. Check that it works across nodes
 
-**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, resends a message to check it isn't stored twice, checks join and leave notices, typing and read receipts across nodes, checks history and paging, refreshes on a different node than the login, checks that a socket needs a valid, unused ticket, renews a socket in place with `AUTH` (and refuses another user's or an invalid token), and checks that logout closes that login's sockets on other nodes and refuses its tickets while another device stays connected:
+**Automated**: registers users, creates and joins a room, opens sockets on different nodes, sends both ways, resends a message to check it isn't stored twice, checks join and leave notices, typing and read receipts across nodes, checks history and paging, checks that only the super admin appoints and removes admins, toggles join approval and deletes the room, that an admin on another node approves or rejects a join request and both sides are told live, and that a deleted room disappears everywhere, refreshes on a different node than the login, checks that a socket needs a valid, unused ticket, renews a socket in place with `AUTH` (and refuses another user's or an invalid token), and checks that logout closes that login's sockets on other nodes and refuses its tickets while another device stays connected:
 
 ```bash
 node scripts/cross-node-check.mjs                            # talks to 8201/8202/8203 directly
@@ -246,15 +250,23 @@ All paths are under `/api`. Everything except `/auth/*`, `/ws` and `/actuator/he
 | POST | `/auth/refresh` | refresh cookie | `{accessToken}` (+ rotated cookie) / 401 |
 | POST | `/auth/logout` | refresh cookie, optional Bearer | 204, cookie cleared, session deleted, the login's and the bearer's access tokens revoked for sockets |
 | GET | `/rooms` | | `{rooms: [RoomView]}` |
-| POST | `/rooms` | `{name}` | 201 `RoomView` (caller becomes owner + member) |
-| GET | `/rooms/{roomId}` | | `{room: RoomView, members: [{userId, username, displayName, joinedAt, lastReadMessageId}]}` |
-| POST | `/rooms/join` | `{inviteCode}` | `RoomView` (idempotent; a first join writes a `JOINED` message) |
-| POST | `/rooms/{roomId}/invite` | | `RoomView` with a new code (owner only; old links stop working) |
-| POST | `/rooms/{roomId}/leave` | | 204, writes a `LEFT` message (owner gets 409) |
+| POST | `/rooms` | `{name}` | 201 `RoomView` (the caller becomes its super admin) |
+| GET | `/rooms/{roomId}` | | `{room: RoomView, members: [{userId, username, displayName, joinedAt, lastReadMessageId, role}]}` |
+| PATCH | `/rooms/{roomId}` | `{joinApproval}` | `RoomView` (super admin only) |
+| DELETE | `/rooms/{roomId}` | | 204, soft-deletes the room (super admin only) |
+| POST | `/rooms/join` | `{inviteCode}` | `{status: "JOINED", room: RoomView}`, or `{status: "PENDING", request: JoinRequest}` when the room needs approval (idempotent; a first join writes a `JOINED` message) |
+| POST | `/rooms/{roomId}/invite` | | `RoomView` with a new code (admins; old links stop working) |
+| POST | `/rooms/{roomId}/leave` | | 204, writes a `LEFT` message (the super admin gets 409) |
+| PUT / DELETE | `/rooms/{roomId}/admins/{userId}` | | the member with role `ADMIN` / `MEMBER` (super admin only; the super admin's own role gets 409) |
+| GET | `/rooms/{roomId}/requests` | | `{requests: [JoinRequest]}` (admins) |
+| POST | `/rooms/{roomId}/requests/{requestId}/approve` / `reject` | | 204 (admins; 404 if already resolved). Approving writes a `JOINED` message |
+| GET | `/rooms/requests` | | `{requests: [JoinRequest]}`: the caller's own pending requests |
 | GET | `/rooms/{roomId}/messages` | `?before=<messageId>&limit=1..100` (default 50) | `{messages (oldest→newest), hasMore}` |
 | POST | `/ws-ticket` | | `{ticket, expiresInSeconds}` (401 if the token is expired or revoked) |
 
-`RoomView` = `{id, name, ownerId, owner, inviteCode (owner only, else null), createdAt}`.
+`RoomView` = `{id, name, ownerId, owner, role, joinApproval, inviteCode (admins only, else null), createdAt}`. `role` is `SUPER_ADMIN`, `ADMIN` or `MEMBER`, and `owner` is `role == SUPER_ADMIN`. `JoinRequest` = `{id, roomId, roomName, userId, username, displayName, requestedAt}`.
+
+A deleted room answers 404 everywhere, like a room you aren't in. A member who isn't an admin gets 403 on admin actions.
 
 Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, password 8–100, room name 1–60, message 1–2000 characters. Invite codes are 10 Crockford base32 characters (no I/L/O/U).
 
@@ -280,6 +292,11 @@ Validation: username `[a-z0-9_.]{3,30}` (case-folded), display name 1–50, pass
 | `MEMBER_JOINED {roomId, member, message}` / `MEMBER_LEFT {roomId, userId, message}` | `message` is the stored `JOINED` / `LEFT` notice |
 | `TYPING {roomId, userId}` | a member is typing (your own come back too; the SPA ignores them) |
 | `READ {roomId, userId, messageId}` | a member's read cursor moved forward |
+| `MEMBER_ROLE_CHANGED {roomId, userId, member}` | a member became or stopped being an admin |
+| `ROOM_UPDATED {roomId, joinApproval}` | the super admin changed the room's settings |
+| `ROOM_DELETED {roomId}` | the room was deleted; the server unsubscribes every socket from it |
+| `JOIN_REQUESTED` / `JOIN_REQUEST_CLOSED {roomId, userId, request}` | to the room's admins only: a new request, or one that was approved, rejected or replaced by a direct join |
+| `JOIN_APPROVED` / `JOIN_REJECTED {roomId, userId, request}` | to the requester only, on every one of their sockets |
 | `ERROR {code, error, clientId?, roomId?}` | `BAD_FRAME`, `INVALID`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT`, `SERVER_ERROR` |
 | `PONG` | |
 | close code `4401` | reason `Access token expired` (no renewal in time) or `Access token revoked` (logout). The SPA reconnects with a new ticket (refreshing its token on a 401), and goes to the login page if it can't refresh |
@@ -304,6 +321,8 @@ web/       controllers, presenters, Spring config (security, use-case wiring), W
 
 Use cases are plain POJOs wired in `web/config/UseCaseConfig.java`. Gateways are per aggregate rather than per use case. `RedisChatPublisher` publishes after the surrounding transaction commits (or right away when there is none), so other nodes never see an event before its row is visible.
 
+Roles live in `room_members.role`, the join approval switch in `rooms.join_approval`, pending requests in `join_requests` (one per room and user), and deletion in `rooms.deleted_at` (migration `V4`). Every room query skips deleted rooms. Admin checks read the role from Postgres, not from the membership cache, so a removed admin loses their rights at once. Deleting a room also clears its members' cached membership after the commit.
+
 Redis keys:
 
 | Key | Value | TTL |
@@ -316,6 +335,7 @@ Redis keys:
 | `chitchat:ws:ticket:<ticket>` | `{principal, tokenId, expiresAt}` JSON (the access token's grant) | 30 s, deleted on use |
 | `chitchat:auth:revoked:<jti>` | `1` | the token's remaining lifetime |
 | channel `chitchat:chat:room:<roomId>` | Pub/Sub `ChatEvent` JSON | |
+| channel `chitchat:chat:user:<userId>` | Pub/Sub `ChatEvent` JSON for one user | |
 | channel `chitchat:auth:revoked` | Pub/Sub revoked `jti` | |
 
 Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session events), `core/http/httpClient.ts`, `core/realtime/chatSocket.ts` (ticket, renewal with `AUTH`, reconnect with backoff, resubscribe, ping), `features/auth`, `features/rooms` (layout with unread counts, room page, join page).
@@ -323,9 +343,9 @@ Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session e
 ## Tests
 
 ```bash
-./mvnw test                                    # 68 unit tests, every use case (Mockito, no infra needed)
+./mvnw test                                    # 88 unit tests, every use case (Mockito, no infra needed)
 cd web && bun run build                        # type-check + bundle
-node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster (38 checks)
+node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster (54 checks)
 ```
 
 ## Known limits

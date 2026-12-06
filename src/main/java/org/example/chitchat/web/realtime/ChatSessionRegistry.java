@@ -40,6 +40,7 @@ public class ChatSessionRegistry{
 	private final Map<String, Set<String>> sessionRooms = new ConcurrentHashMap<>();
 	private final Map<String, AccessGrant> grants = new ConcurrentHashMap<>();
 	private final Map<String, Set<String>> tokenSessions = new ConcurrentHashMap<>();
+	private final Map<String, Set<String>> userSessions = new ConcurrentHashMap<>();
 
 	public void register(WebSocketSession session, AccessGrant grant){
 		String sessionId = session.getId();
@@ -48,6 +49,7 @@ public class ChatSessionRegistry{
 		sessionRooms.put(sessionId, ConcurrentHashMap.newKeySet());
 		grants.put(sessionId, grant);
 		tokenSessions.computeIfAbsent(grant.tokenId(), _ -> ConcurrentHashMap.newKeySet()).add(sessionId);
+		userSessions.computeIfAbsent(grant.principal().userId(), _ -> ConcurrentHashMap.newKeySet()).add(sessionId);
 	}
 
 	public boolean renew(String sessionId, AccessGrant grant){
@@ -57,7 +59,7 @@ public class ChatSessionRegistry{
 		tokenSessions.computeIfAbsent(grant.tokenId(), _ -> ConcurrentHashMap.newKeySet()).add(sessionId);
 		AccessGrant previous = grants.put(sessionId, grant);
 		if(previous != null && !previous.tokenId().equals(grant.tokenId())){
-			removeFromToken(previous.tokenId(), sessionId);
+			removeFrom(tokenSessions, previous.tokenId(), sessionId);
 		}
 		return true;
 	}
@@ -99,7 +101,8 @@ public class ChatSessionRegistry{
 		sessions.remove(sessionId);
 		AccessGrant grant = grants.remove(sessionId);
 		if(grant != null){
-			removeFromToken(grant.tokenId(), sessionId);
+			removeFrom(tokenSessions, grant.tokenId(), sessionId);
+			removeFrom(userSessions, grant.principal().userId(), sessionId);
 		}
 		Set<String> rooms = sessionRooms.remove(sessionId);
 		if(rooms != null){
@@ -144,8 +147,24 @@ public class ChatSessionRegistry{
 				continue;
 			}
 			sendText(session, payload);
-			if(event.type() == ChatEventType.MEMBER_LEFT && isUser(sessionId, event.userId())){
+			if(event.type() == ChatEventType.ROOM_DELETED
+					|| event.type() == ChatEventType.MEMBER_LEFT && isUser(sessionId, event.userId())){
 				unsubscribe(sessionId, event.roomId());
+			}
+		}
+	}
+
+	public void dispatchToUser(String userId, ChatEvent event){
+		Set<String> targets = userSessions.get(userId);
+		if(targets == null || targets.isEmpty()){
+			return;
+		}
+		String payload = objectMapper.writeValueAsString(OutboundFrame.of(event));
+		Instant now = Instant.now();
+		for(String sessionId : Set.copyOf(targets)){
+			WebSocketSession session = sessions.get(sessionId);
+			if(session != null && !closeIfExpired(sessionId, now)){
+				sendText(session, payload);
 			}
 		}
 	}
@@ -167,14 +186,11 @@ public class ChatSessionRegistry{
 	}
 
 	private void removeFromRoom(String roomId, String sessionId){
-		roomSessions.computeIfPresent(roomId, (_, members) -> {
-			members.remove(sessionId);
-			return members.isEmpty() ? null : members;
-		});
+		removeFrom(roomSessions, roomId, sessionId);
 	}
 
-	private void removeFromToken(String tokenId, String sessionId){
-		tokenSessions.computeIfPresent(tokenId, (_, members) -> {
+	private static void removeFrom(Map<String, Set<String>> index, String key, String sessionId){
+		index.computeIfPresent(key, (_, members) -> {
 			members.remove(sessionId);
 			return members.isEmpty() ? null : members;
 		});

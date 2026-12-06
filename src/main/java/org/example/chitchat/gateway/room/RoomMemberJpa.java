@@ -2,6 +2,8 @@ package org.example.chitchat.gateway.room;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
@@ -10,6 +12,7 @@ import jakarta.persistence.Transient;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
+import org.example.chitchat.domain.room.MemberRole;
 import org.springframework.data.domain.Persistable;
 
 import java.time.Instant;
@@ -36,6 +39,10 @@ public class RoomMemberJpa implements Persistable<String>{
 	private Instant joinedAt;
 	@Column(name = "last_read_message_id", length = 26)
 	private String lastReadMessageId;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 12)
+	private MemberRole role;
 	@Transient
 	private boolean fresh = true;
 

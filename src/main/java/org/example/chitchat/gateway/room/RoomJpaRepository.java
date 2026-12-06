@@ -13,14 +13,16 @@ import java.util.Optional;
  ************************/
 
 public interface RoomJpaRepository extends JpaRepository<RoomJpa, String>{
-	Optional<RoomJpa> findByInviteCode(String inviteCode);
+	Optional<RoomJpa> findByIdAndDeletedAtIsNull(String id);
+
+	Optional<RoomJpa> findByInviteCodeAndDeletedAtIsNull(String inviteCode);
 
 	boolean existsByInviteCode(String inviteCode);
 
 	@Query("""
-			select r from RoomJpa r
-			where r.id in (select m.roomId from RoomMemberJpa m where m.userId = :userId)
+			select r, m.role from RoomJpa r join RoomMemberJpa m on m.roomId = r.id
+			where m.userId = :userId and r.deletedAt is null
 			order by r.createdAt desc
 			""")
-	List<RoomJpa> findByMember(@Param("userId") String userId);
+	List<Object[]> findByMember(@Param("userId") String userId);
 }

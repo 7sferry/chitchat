@@ -22,23 +22,32 @@ public class RedisChatPublisher implements ChatPublisher{
 
 	@Override
 	public void publish(ChatEvent event){
+		afterCommit(ChatChannel.of(event.roomId()), event);
+	}
+
+	@Override
+	public void publishToUser(String userId, ChatEvent event){
+		afterCommit(ChatChannel.ofUser(userId), event);
+	}
+
+	private void afterCommit(String channel, ChatEvent event){
 		if(TransactionSynchronizationManager.isSynchronizationActive()){
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
 				@Override
 				public void afterCommit(){
-					send(event);
+					send(channel, event);
 				}
 			});
 			return;
 		}
-		send(event);
+		send(channel, event);
 	}
 
-	private void send(ChatEvent event){
+	private void send(String channel, ChatEvent event){
 		try{
-			redisTemplate.convertAndSend(ChatChannel.of(event.roomId()), objectMapper.writeValueAsString(event));
+			redisTemplate.convertAndSend(channel, objectMapper.writeValueAsString(event));
 		} catch(RuntimeException e){
-			log.warn("failed to publish {} for room {}", event.type(), event.roomId(), e);
+			log.warn("failed to publish {} on {}", event.type(), channel, e);
 		}
 	}
 }

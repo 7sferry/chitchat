@@ -100,7 +100,8 @@ async function main() {
 	const roomId = created.body.id;
 
 	const joined = await call(nodeB, '/rooms/join', {method: 'POST', token: bob.token, body: {inviteCode: created.body.inviteCode}});
-	check(joined.status === 200 && joined.body?.id === roomId, `bob joins with the invite code on ${joined.node}`);
+	check(joined.status === 200 && joined.body?.status === 'JOINED' && joined.body.room?.id === roomId && joined.body.room.role === 'MEMBER',
+			`bob joins with the invite code on ${joined.node} as a plain member`);
 
 	const stranger = await signUp(nodeB, `eve_${suffix}`);
 	const forbidden = await call(nodeC, `/rooms/${roomId}/messages`, {token: stranger.token});
@@ -181,6 +182,91 @@ async function main() {
 	const leftFrame = await bobSocket.waitFor((f) => f.type === 'MEMBER_LEFT' && f.message?.senderUsername === carol.username);
 	check(left.status === 204 && leftFrame.message.kind === 'LEFT',
 			`bob on ${bobSocket.nodeId} gets carol's leave (made on ${left.node}) with a LEFT message`);
+
+	const aliceId = created.body.ownerId;
+	const club = await call(nodeA, '/rooms', {method: 'POST', token: alice.token, body: {name: `Club ${suffix}`}});
+	const clubId = club.body.id;
+	const clubCode = club.body.inviteCode;
+	check(club.body.role === 'SUPER_ADMIN', 'the creator of a room is its super admin');
+	await call(nodeB, '/rooms/join', {method: 'POST', token: bob.token, body: {inviteCode: clubCode}});
+	aliceSocket.send({type: 'SUBSCRIBE', roomId: clubId});
+	bobSocket.send({type: 'SUBSCRIBE', roomId: clubId});
+	await aliceSocket.waitFor((f) => f.type === 'SUBSCRIBED' && f.roomId === clubId);
+	await bobSocket.waitFor((f) => f.type === 'SUBSCRIBED' && f.roomId === clubId);
+
+	const memberToggles = await call(nodeC, `/rooms/${clubId}`, {method: 'PATCH', token: bob.token, body: {joinApproval: true}});
+	const memberAppoints = await call(nodeC, `/rooms/${clubId}/admins/${bobId}`, {method: 'PUT', token: bob.token});
+	check(memberToggles.status === 403 && memberAppoints.status === 403,
+			`a member can't change settings or appoint admins (${memberToggles.status}, ${memberAppoints.status})`);
+
+	const appointed = await call(nodeB, `/rooms/${clubId}/admins/${bobId}`, {method: 'PUT', token: alice.token});
+	const promoted = await bobSocket.waitFor((f) => f.type === 'MEMBER_ROLE_CHANGED' && f.roomId === clubId && f.member.role === 'ADMIN');
+	check(appointed.status === 200 && appointed.body?.role === 'ADMIN' && !!promoted,
+			`alice appoints bob admin on ${appointed.node} and bob on ${bobSocket.nodeId} is told`);
+	const adminDeletes = await call(nodeA, `/rooms/${clubId}`, {method: 'DELETE', token: bob.token});
+	const adminDemotes = await call(nodeA, `/rooms/${clubId}/admins/${aliceId}`, {method: 'DELETE', token: bob.token});
+	const adminToggles = await call(nodeA, `/rooms/${clubId}`, {method: 'PATCH', token: bob.token, body: {joinApproval: true}});
+	check(adminDeletes.status === 403 && adminDemotes.status === 403 && adminToggles.status === 403,
+			`an admin can't delete the room, remove admins or change settings (${adminDeletes.status}, ${adminDemotes.status}, ${adminToggles.status})`);
+	const adminView = await call(nodeC, `/rooms/${clubId}`, {token: bob.token});
+	check(adminView.body?.room?.inviteCode === clubCode && adminView.body.room.role === 'ADMIN', 'an admin sees the invite code');
+
+	const gated = await call(nodeA, `/rooms/${clubId}`, {method: 'PATCH', token: alice.token, body: {joinApproval: true}});
+	const gatedFrame = await bobSocket.waitFor((f) => f.type === 'ROOM_UPDATED' && f.roomId === clubId);
+	check(gated.body?.joinApproval === true && gatedFrame.joinApproval === true,
+			`alice turns on join approval on ${gated.node} and bob on ${bobSocket.nodeId} sees it`);
+
+	const dave = await signUp(nodeB, `dave_${suffix}`);
+	const daveSocket = await connect(nodeA, dave.token);
+	const asked = await call(nodeB, '/rooms/join', {method: 'POST', token: dave.token, body: {inviteCode: clubCode.toLowerCase()}});
+	const requested = await bobSocket.waitFor((f) => f.type === 'JOIN_REQUESTED' && f.roomId === clubId);
+	const daveBlocked = await call(nodeC, `/rooms/${clubId}/messages`, {token: dave.token});
+	check(asked.body?.status === 'PENDING' && requested.request.username === dave.username && daveBlocked.status === 404,
+			`dave's join via ${asked.node} is pending, admin bob on ${bobSocket.nodeId} gets the request, dave can't read yet`);
+	const plainMemberRequests = await call(nodeA, `/rooms/${clubId}/requests`, {token: dave.token});
+	const daveRequests = await call(nodeC, '/rooms/requests', {token: dave.token});
+	check(plainMemberRequests.status === 404 && daveRequests.body?.requests?.some((r) => r.roomId === clubId),
+			"dave sees his own pending request but not the room's list");
+
+	const approved = await call(nodeB, `/rooms/${clubId}/requests/${requested.request.id}/approve`, {method: 'POST', token: bob.token});
+	const [daveTold, daveJoinedFrame, closedForAlice] = await Promise.all([
+		daveSocket.waitFor((f) => f.type === 'JOIN_APPROVED' && f.roomId === clubId),
+		aliceSocket.waitFor((f) => f.type === 'MEMBER_JOINED' && f.roomId === clubId && f.member.username === dave.username),
+		aliceSocket.waitFor((f) => f.type === 'JOIN_REQUEST_CLOSED' && f.roomId === clubId),
+	]);
+	const daveIn = await call(nodeC, `/rooms/${clubId}/messages`, {token: dave.token});
+	check(approved.status === 204 && !!daveTold && daveJoinedFrame.message?.kind === 'JOINED' && !!closedForAlice && daveIn.status === 200,
+			`bob approves on ${approved.node}: dave on ${daveSocket.nodeId} is told, alice on ${aliceSocket.nodeId} sees him join and the request close`);
+	daveSocket.send({type: 'SUBSCRIBE', roomId: clubId});
+	await daveSocket.waitFor((f) => f.type === 'SUBSCRIBED' && f.roomId === clubId);
+	const twice = await call(nodeA, `/rooms/${clubId}/requests/${requested.request.id}/approve`, {method: 'POST', token: alice.token});
+	check(twice.status === 404, `a request can only be resolved once (${twice.status})`);
+
+	const eveSocket = await connect(nodeC, stranger.token);
+	const eveAsks = await call(nodeA, '/rooms/join', {method: 'POST', token: stranger.token, body: {inviteCode: clubCode}});
+	const rejected = await call(nodeB, `/rooms/${clubId}/requests/${eveAsks.body.request.id}/reject`, {method: 'POST', token: alice.token});
+	const eveTold = await eveSocket.waitFor((f) => f.type === 'JOIN_REJECTED' && f.roomId === clubId);
+	const eveOut = await call(nodeA, `/rooms/${clubId}`, {token: stranger.token});
+	check(rejected.status === 204 && !!eveTold && eveOut.status === 404,
+			`alice rejects eve on ${rejected.node}, eve on ${eveSocket.nodeId} is told and stays out`);
+
+	const demoted = await call(nodeC, `/rooms/${clubId}/admins/${bobId}`, {method: 'DELETE', token: alice.token});
+	const bobRequests = await call(nodeB, `/rooms/${clubId}/requests`, {token: bob.token});
+	check(demoted.body?.role === 'MEMBER' && bobRequests.status === 403, 'alice removes bob as admin and he can no longer see join requests');
+
+	const deleted = await call(nodeB, `/rooms/${clubId}`, {method: 'DELETE', token: alice.token});
+	const goneFrame = await daveSocket.waitFor((f) => f.type === 'ROOM_DELETED' && f.roomId === clubId);
+	const bobGone = await call(nodeA, `/rooms/${clubId}/messages`, {token: bob.token});
+	const codeGone = await call(nodeC, '/rooms/join', {method: 'POST', token: carol.token, body: {inviteCode: clubCode}});
+	const aliceRooms = await call(nodeA, '/rooms', {token: alice.token});
+	check(deleted.status === 204 && !!goneFrame && bobGone.status === 404 && codeGone.status === 404
+			&& !aliceRooms.body.rooms.some((r) => r.id === clubId),
+			`alice deletes the room on ${deleted.node}: dave on ${daveSocket.nodeId} is told, its history and invite are gone, it leaves the lists`);
+	bobSocket.send({type: 'SEND', roomId: clubId, content: 'anyone?', clientId: 'b-gone'});
+	const sendGone = await bobSocket.waitFor((f) => f.type === 'ERROR' && f.clientId === 'b-gone');
+	check(sendGone.code === 'NOT_FOUND', `sending into a deleted room is refused (${sendGone.code})`);
+	daveSocket.socket.close();
+	eveSocket.socket.close();
 
 	const refreshed = await call(nodeC, '/auth/refresh', {method: 'POST', cookie: alice.cookie});
 	check(refreshed.status === 200 && !!refreshed.body?.accessToken,

@@ -6,7 +6,7 @@
 import {type ChangeEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useNavigate, useOutletContext, useParams} from 'react-router-dom';
 import {chatSocket} from '@/core/realtime/chatSocket';
-import type {ChatMessage, RoomMember} from '@/core/realtime/frames';
+import type {ChatMessage, JoinRequest, RoomMember} from '@/core/realtime/frames';
 import {HttpError} from '@/core/http/HttpError';
 import {useAuth} from '@/features/auth/authContext';
 import {roomApi} from './roomApi';
@@ -64,7 +64,7 @@ export function RoomPage() {
 	const {roomId = ''} = useParams();
 	const navigate = useNavigate();
 	const {user} = useAuth();
-	const {upsertRoom, removeRoom, markRead} = useOutletContext<ChatOutletContext>();
+	const {replaceRoom, removeRoom, markRead} = useOutletContext<ChatOutletContext>();
 	const [room, setRoom] = useState<Room | null>(null);
 	const [members, setMembers] = useState<RoomMember[]>([]);
 	const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -75,6 +75,9 @@ export function RoomPage() {
 	const [showMembers, setShowMembers] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const [typingUntil, setTypingUntil] = useState<Record<string, number>>({});
+	const [requests, setRequests] = useState<JoinRequest[]>([]);
+	const [busyAction, setBusyAction] = useState<string | null>(null);
+	const [actionError, setActionError] = useState<string | null>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const outbox = useRef(new Map<string, string>());
@@ -102,12 +105,32 @@ export function RoomPage() {
 		if (chatSocket.markRead(roomId, latest.id)) lastReadSent.current = latest.id;
 	}, [roomId]);
 
+	const loadRequests = useCallback((current: Room) => {
+		if (current.role === 'MEMBER') {
+			setRequests([]);
+			return;
+		}
+		roomApi.requests(current.id).then((list) => {
+			if (currentRoom.current === current.id) setRequests(list);
+		}).catch(() => undefined);
+	}, []);
+
+	const refreshRoom = useCallback(async () => {
+		const detail = await roomApi.detail(roomId);
+		setRoom(detail.room);
+		setMembers(detail.members);
+		replaceRoom(detail.room);
+		loadRequests(detail.room);
+	}, [roomId, replaceRoom, loadRequests]);
+
 	const loadLatest = useCallback(async () => {
 		const [detail, page] = await Promise.all([roomApi.detail(roomId), roomApi.messages(roomId)]);
+		setRoom(detail.room);
 		setMembers(detail.members);
+		loadRequests(detail.room);
 		receive(page.messages);
 		setHasMore((current) => current || page.hasMore);
-	}, [roomId, receive]);
+	}, [roomId, receive, loadRequests]);
 
 	const loadOlder = useCallback(async () => {
 		const oldest = messagesRef.current.find((m) => !m.pending);
@@ -147,6 +170,8 @@ export function RoomPage() {
 		setLoadingOlder(false);
 		setLoadError(null);
 		setTypingUntil({});
+		setRequests([]);
+		setActionError(null);
 		stickToBottom.current = true;
 		scrollAnchor.current = null;
 		loadingOlderRef.current = false;
@@ -158,6 +183,7 @@ export function RoomPage() {
 					if (!active) return;
 					setRoom(detail.room);
 					setMembers(detail.members);
+					loadRequests(detail.room);
 					lastReadSent.current = detail.members.find((m) => m.userId === user?.userId)?.lastReadMessageId ?? null;
 					setMessages(page.messages);
 					setHasMore(page.hasMore);
@@ -172,7 +198,7 @@ export function RoomPage() {
 		return () => {
 			active = false;
 		};
-	}, [roomId, markRead, user?.userId]);
+	}, [roomId, markRead, user?.userId, loadRequests]);
 
 	useEffect(() => chatSocket.onFrame((frame) => {
 		switch (frame.type) {
@@ -222,8 +248,25 @@ export function RoomPage() {
 				setMembers((current) => current.map((m) => (m.userId === frame.userId
 						? {...m, lastReadMessageId: laterId(m.lastReadMessageId, frame.messageId)} : m)));
 				break;
+			case 'MEMBER_ROLE_CHANGED':
+				if (frame.roomId !== roomId) return;
+				setMembers((current) => current.map((m) => (m.userId === frame.userId ? {...m, role: frame.member.role} : m)));
+				if (frame.userId === user?.userId) void refreshRoom().catch(() => undefined);
+				break;
+			case 'ROOM_UPDATED':
+				if (frame.roomId !== roomId) return;
+				setRoom((current) => (current ? {...current, joinApproval: frame.joinApproval} : current));
+				break;
+			case 'JOIN_REQUESTED':
+				if (frame.roomId !== roomId) return;
+				setRequests((current) => [...current.filter((r) => r.id !== frame.request.id), frame.request]);
+				break;
+			case 'JOIN_REQUEST_CLOSED':
+				if (frame.roomId !== roomId) return;
+				setRequests((current) => current.filter((r) => r.id !== frame.request.id));
+				break;
 		}
-	}), [roomId, user?.userId, navigate, markRead, loadLatest, receive, flushOutbox, reportRead]);
+	}), [roomId, user?.userId, navigate, markRead, loadLatest, receive, flushOutbox, reportRead, refreshRoom]);
 
 	useEffect(() => {
 		if (Object.keys(typingUntil).length === 0) return;
@@ -319,10 +362,55 @@ export function RoomPage() {
 		}
 	}
 
-	async function regenerateInvite() {
-		const updated = await roomApi.regenerateInvite(roomId);
-		setRoom(updated);
-		upsertRoom(updated);
+	async function act(key: string, action: () => Promise<void>) {
+		setBusyAction(key);
+		setActionError(null);
+		try {
+			await action();
+		} catch (e) {
+			setActionError(e instanceof Error ? e.message : 'Something went wrong');
+		} finally {
+			setBusyAction(null);
+		}
+	}
+
+	function regenerateInvite() {
+		void act('invite', async () => {
+			const updated = await roomApi.regenerateInvite(roomId);
+			setRoom(updated);
+			replaceRoom(updated);
+		});
+	}
+
+	function toggleApproval(required: boolean) {
+		void act('settings', async () => {
+			const updated = await roomApi.updateSettings(roomId, required);
+			setRoom(updated);
+			replaceRoom(updated);
+		});
+	}
+
+	function setAdmin(member: RoomMember, admin: boolean) {
+		void act(`admin-${member.userId}`, async () => {
+			const updated = await roomApi.setAdmin(roomId, member.userId, admin);
+			setMembers((current) => current.map((m) => (m.userId === updated.userId ? {...m, role: updated.role} : m)));
+		});
+	}
+
+	function resolve(request: JoinRequest, approve: boolean) {
+		void act(`request-${request.id}`, async () => {
+			await roomApi.resolveRequest(roomId, request.id, approve);
+			setRequests((current) => current.filter((r) => r.id !== request.id));
+		});
+	}
+
+	function deleteRoom() {
+		if (!room || !window.confirm(`Delete "${room.name}" for everyone? Members lose access to it and its history.`)) return;
+		void act('delete', async () => {
+			await roomApi.remove(roomId);
+			removeRoom(roomId);
+			navigate('/', {replace: true});
+		});
 	}
 
 	async function leave() {
@@ -367,6 +455,8 @@ export function RoomPage() {
 	if (!room) return <div className="empty muted">Loading room…</div>;
 
 	const inviteLink = room.inviteCode ? `${window.location.origin}/join/${room.inviteCode}` : null;
+	const isSuperAdmin = room.role === 'SUPER_ADMIN';
+	const canModerate = room.role !== 'MEMBER';
 
 	return (
 			<div className="room">
@@ -382,18 +472,53 @@ export function RoomPage() {
 								<>
 									<input className="invite" readOnly value={inviteLink} onFocus={(e) => e.target.select()}/>
 									<button onClick={() => void copyInvite(inviteLink)}>{copied ? 'Copied' : 'Copy invite'}</button>
-									<button className="ghost" title="Old links stop working" onClick={() => void regenerateInvite()}>New link</button>
+									<button className="ghost" title="Old links stop working" disabled={busyAction === 'invite'}
+									        onClick={regenerateInvite}>New link</button>
 								</>
 						)}
-						{!room.owner && <button className="ghost danger" onClick={() => void leave()}>Leave</button>}
+						{isSuperAdmin && (
+								<label className="toggle" title="New members wait until an admin approves them">
+									<input type="checkbox" checked={room.joinApproval} disabled={busyAction === 'settings'}
+									       onChange={(e) => toggleApproval(e.target.checked)}/>
+									Approve joins
+								</label>
+						)}
+						{isSuperAdmin
+								? <button className="ghost danger" disabled={busyAction === 'delete'} onClick={deleteRoom}>Delete room</button>
+								: <button className="ghost danger" onClick={() => void leave()}>Leave</button>}
 					</div>
 				</header>
+				{actionError && <p className="error small room-notice">{actionError}</p>}
+				{canModerate && requests.length > 0 && (
+						<ul className="requests">
+							<li className="muted small">Join requests ({requests.length})</li>
+							{requests.map((request) => (
+									<li key={request.id}>
+										<span>{request.displayName} <span className="muted">@{request.username}</span></span>
+										<span className="row-actions">
+											<button disabled={busyAction === `request-${request.id}`} onClick={() => resolve(request, true)}>Approve</button>
+											<button className="ghost danger" disabled={busyAction === `request-${request.id}`}
+											        onClick={() => resolve(request, false)}>Reject</button>
+										</span>
+									</li>
+							))}
+						</ul>
+				)}
 				{showMembers && (
 						<ul className="members">
 							{members.map((member) => (
 									<li key={member.userId}>
-										{member.displayName} <span className="muted">@{member.username}</span>
-										{member.userId === room.ownerId && <span className="tag">owner</span>}
+										<span>
+											{member.displayName} <span className="muted">@{member.username}</span>
+											{member.role === 'SUPER_ADMIN' && <span className="tag">super admin</span>}
+											{member.role === 'ADMIN' && <span className="tag">admin</span>}
+										</span>
+										{isSuperAdmin && member.role !== 'SUPER_ADMIN' && (
+												<button className="ghost small-button" disabled={busyAction === `admin-${member.userId}`}
+												        onClick={() => setAdmin(member, member.role !== 'ADMIN')}>
+													{member.role === 'ADMIN' ? 'Remove admin' : 'Make admin'}
+												</button>
+										)}
 									</li>
 							))}
 						</ul>

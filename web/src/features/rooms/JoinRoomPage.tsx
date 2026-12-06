@@ -11,7 +11,7 @@ import type {ChatOutletContext} from './types';
 export function JoinRoomPage() {
 	const {code = ''} = useParams();
 	const navigate = useNavigate();
-	const {upsertRoom} = useOutletContext<ChatOutletContext>();
+	const {upsertRoom, addPendingRequest} = useOutletContext<ChatOutletContext>();
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -19,9 +19,14 @@ export function JoinRoomPage() {
 		setBusy(true);
 		setError(null);
 		try {
-			const room = await roomApi.join(code);
-			upsertRoom(room);
-			navigate(`/rooms/${room.id}`, {replace: true});
+			const result = await roomApi.join(code);
+			if (result.status === 'PENDING') {
+				addPendingRequest(result.request);
+				navigate('/', {replace: true});
+				return;
+			}
+			upsertRoom(result.room);
+			navigate(`/rooms/${result.room.id}`, {replace: true});
 		} catch (e) {
 			setError(e instanceof Error ? e.message : 'Could not join the room');
 		} finally {

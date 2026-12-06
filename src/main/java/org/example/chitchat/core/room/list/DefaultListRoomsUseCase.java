@@ -22,7 +22,7 @@ public class DefaultListRoomsUseCase implements ListRoomsUseCase{
 			throw new InvalidInputException("User is required");
 		}
 		List<RoomView> rooms = roomGateway.findByMember(request.userId()).stream()
-				.map(room -> RoomView.of(room, request.userId()))
+				.map(memberRoom -> RoomView.of(memberRoom.room(), memberRoom.role()))
 				.toList();
 		presenter.present(new ListRoomsResponse(rooms));
 	}

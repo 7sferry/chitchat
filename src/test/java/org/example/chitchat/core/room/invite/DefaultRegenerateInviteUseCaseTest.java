@@ -6,7 +6,9 @@ import org.example.chitchat.core.room.RoomMembership;
 import org.example.chitchat.core.room.RoomView;
 import org.example.chitchat.domain.common.exception.ForbiddenException;
 import org.example.chitchat.domain.room.InviteCode;
+import org.example.chitchat.domain.room.MemberRole;
 import org.example.chitchat.domain.room.Room;
+import org.example.chitchat.domain.room.RoomMember;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -45,9 +47,10 @@ class DefaultRegenerateInviteUseCaseTest{
 	private ArgumentCaptor<RoomView> viewCaptor;
 
 	@Test
-	void replacesTheCodeForTheOwner(){
+	void replacesTheCodeForAnAdmin(){
 		RegenerateInvitePresenter presenter = mock(RegenerateInvitePresenter.class);
-		given(roomGateway.findById("r-ronda")).willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", Instant.now())));
+		given(roomGateway.findById("r-ronda")).willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", false, Instant.now(), null)));
+		given(roomGateway.findMember("r-ronda", "01JPAKRT")).willReturn(Optional.of(member("01JPAKRT", MemberRole.ADMIN)));
 		given(inviteCodeIssuer.issue()).willReturn(new InviteCode("RNDABAR222"));
 		given(roomGateway.save(any(Room.class))).willAnswer(invocation -> invocation.getArgument(0));
 
@@ -58,11 +61,16 @@ class DefaultRegenerateInviteUseCaseTest{
 	}
 
 	@Test
-	void refusesAMemberWhoIsNotTheOwner(){
-		given(roomGateway.findById("r-ronda")).willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", Instant.now())));
+	void refusesAPlainMember(){
+		given(roomGateway.findById("r-ronda")).willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", false, Instant.now(), null)));
+		given(roomGateway.findMember("r-ronda", "01JWARGA")).willReturn(Optional.of(member("01JWARGA", MemberRole.MEMBER)));
 
 		assertThatThrownBy(() -> useCase.execute(new RegenerateInviteRequest("01JWARGA", "r-ronda"),
 				mock(RegenerateInvitePresenter.class))).isInstanceOf(ForbiddenException.class);
 		then(roomGateway).should(never()).save(any(Room.class));
+	}
+
+	private static RoomMember member(String userId, MemberRole role){
+		return new RoomMember(userId, userId.toLowerCase(), userId, Instant.now(), null, role);
 	}
 }

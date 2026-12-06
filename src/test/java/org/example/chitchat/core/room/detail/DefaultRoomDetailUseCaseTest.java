@@ -3,6 +3,7 @@ package org.example.chitchat.core.room.detail;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomMembership;
 import org.example.chitchat.domain.common.exception.NotFoundException;
+import org.example.chitchat.domain.room.MemberRole;
 import org.example.chitchat.domain.room.Room;
 import org.example.chitchat.domain.room.RoomMember;
 import org.junit.jupiter.api.Test;
@@ -43,8 +44,8 @@ class DefaultRoomDetailUseCaseTest{
 	@Test
 	void returnsTheRoomWithItsMembers(){
 		RoomDetailPresenter presenter = mock(RoomDetailPresenter.class);
-		RoomMember kiki = new RoomMember("01JKIKI", "kiki", "Kiki", Instant.now(), null);
-		given(roomGateway.findById("r-band")).willReturn(Optional.of(new Room("r-band", "Band", "01JKIKI", "BANDBAND23", Instant.now())));
+		RoomMember kiki = new RoomMember("01JKIKI", "kiki", "Kiki", Instant.now(), null, MemberRole.SUPER_ADMIN);
+		given(roomGateway.findById("r-band")).willReturn(Optional.of(new Room("r-band", "Band", "01JKIKI", "BANDBAND23", false, Instant.now(), null)));
 		given(roomGateway.findMembers("r-band")).willReturn(List.of(kiki));
 
 		useCase.execute(new RoomDetailRequest("01JKIKI", "r-band"), presenter);
@@ -54,6 +55,8 @@ class DefaultRoomDetailUseCaseTest{
 		thenSoftly(softly -> {
 			softly.then(responseCaptor.getValue().room().name()).isEqualTo("Band");
 			softly.then(responseCaptor.getValue().members()).containsExactly(kiki);
+			softly.then(responseCaptor.getValue().room().role()).isEqualTo(MemberRole.SUPER_ADMIN);
+			softly.then(responseCaptor.getValue().room().inviteCode()).isEqualTo("BANDBAND23");
 		});
 	}
 

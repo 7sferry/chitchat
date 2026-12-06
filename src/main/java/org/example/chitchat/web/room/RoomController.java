@@ -10,6 +10,7 @@ import org.example.chitchat.core.room.detail.RoomDetailUseCase;
 import org.example.chitchat.core.room.invite.RegenerateInviteRequest;
 import org.example.chitchat.core.room.invite.RegenerateInviteUseCase;
 import org.example.chitchat.core.room.join.JoinRoomRequest;
+import org.example.chitchat.core.room.join.JoinRoomResponse;
 import org.example.chitchat.core.room.join.JoinRoomUseCase;
 import org.example.chitchat.core.room.leave.LeaveRoomRequest;
 import org.example.chitchat.core.room.leave.LeaveRoomUseCase;
@@ -71,9 +72,9 @@ public class RoomController{
 
 	@Transactional
 	@PostMapping("/join")
-	public ResponseEntity<RoomView> join(@AuthenticationPrincipal AuthPrincipal principal,
-	                                     @RequestBody JoinRoomBody body){
-		ResponseHolder<RoomView> holder = new ResponseHolder<>();
+	public ResponseEntity<JoinRoomResponse> join(@AuthenticationPrincipal AuthPrincipal principal,
+	                                             @RequestBody JoinRoomBody body){
+		ResponseHolder<JoinRoomResponse> holder = new ResponseHolder<>();
 		joinRoomUseCase.execute(new JoinRoomRequest(principal.userId(), body.inviteCode()), holder::set);
 		return ResponseEntity.ok(holder.get());
 	}

@@ -13,15 +13,15 @@ This walks through one real-time connection from the moment the SPA opens it to 
 | nginx | `web/nginx.conf` (`location = /api/ws`) | Upgrades the connection and sends it to any node (`least_conn`); 1 h read timeout |
 | Node | `web/realtime/TicketController` | `POST /api/ws-ticket`: issues a one-time ticket for a valid, unrevoked access token |
 | Node | `web/realtime/TicketHandshakeInterceptor` | Redeems the ticket during the HTTP upgrade; no valid ticket, no socket |
-| Node | `web/config/RealtimeConfig` | Registers `/ws`, origin check, 16 KB frame limit, 90 s idle timeout, Redis `PSUBSCRIBE chitchat:chat:room:*` and `SUBSCRIBE chitchat:auth:revoked` |
+| Node | `web/config/RealtimeConfig` | Registers `/ws`, origin check, 16 KB frame limit, 90 s idle timeout, Redis `PSUBSCRIBE chitchat:chat:room:*`, `PSUBSCRIBE chitchat:chat:user:*` and `SUBSCRIBE chitchat:auth:revoked` |
 | Node | `web/realtime/ChatWebSocketHandler` | Binds the socket to the ticket's grant, then parses client frames and calls the use cases |
-| Node | `web/realtime/ChatSessionRegistry` | This node's open sockets: each one's access grant (user, token `jti`, expiry), its rooms, and an index from `jti` to sockets |
+| Node | `web/realtime/ChatSessionRegistry` | This node's open sockets: each one's access grant (user, token `jti`, expiry), its rooms, and indexes from `jti` and from user id to sockets |
 | Node | `web/realtime/SocketExpirySweeper` | Every 1 s, closes sockets whose token expired. Every 5 s, closes sockets whose token was revoked (backstop for a missed broadcast) |
 | Node | `gateway/realtime/RedisTokenRevocation` | Logout's `SET chitchat:auth:revoked:<jti>` + `PUBLISH chitchat:auth:revoked`, and the lookups |
 | Node | `web/realtime/RedisTokenRevokedSubscriber` | Receives revoked `jti`s and closes this node's sockets on them |
-| Node | `gateway/realtime/RedisChatPublisher` | `PUBLISH chitchat:chat:room:<roomId>` (after the DB commit) |
-| Node | `web/realtime/RedisChatSubscriber` | Receives every room event from Redis and hands it to the registry |
-| Core | `core/realtime/{ticket,redeem,authenticate}`, `core/auth/logout`, `core/room/subscribe`, `core/message/{send,typing,read}`, `core/room/{join,leave}` | Auth, membership checks, saving, and building `ChatEvent`s |
+| Node | `gateway/realtime/RedisChatPublisher` | `PUBLISH chitchat:chat:room:<roomId>` or `chitchat:chat:user:<userId>` (after the DB commit) |
+| Node | `web/realtime/RedisChatSubscriber` | Receives every room and user event from Redis and hands it to the registry (`dispatch` for a room, `dispatchToUser` for a user) |
+| Core | `core/realtime/{ticket,redeem,authenticate}`, `core/auth/logout`, `core/room/subscribe`, `core/message/{send,typing,read}`, `core/room/{join,leave,admin,settings,delete,request}` | Auth, membership checks, saving, and building `ChatEvent`s |
 
 A node keeps only **its own open sockets** in memory (see [why not Redis](#why-the-registry-is-in-memory-and-not-in-redis)). Everything shared lives in Redis (tickets, revoked token ids, membership cache, the Pub/Sub broker) and Postgres (messages, members), which is why any node can serve any user.
 
@@ -122,6 +122,34 @@ There is one code path for "same node" and "other node", so they can't drift apa
 ### Member events
 
 `POST /rooms/join` and `POST /rooms/{id}/leave` publish `MEMBER_JOINED {member, message}` and `MEMBER_LEFT {userId, message}` on the same room channel, through the same `dispatch`. `message` is a stored notice (see [section 6](#6-member-notices-typing-and-read-receipts)). On `MEMBER_LEFT`, each node also unsubscribes **that user's own sockets** from the room after sending them the frame. The leaver stops receiving the room immediately, and their open pages navigate away.
+
+### Room moderation events
+
+Some events concern everyone in a room, others only one person. They use different channels:
+
+| Event | Channel | Who gets it |
+|---|---|---|
+| `MEMBER_ROLE_CHANGED {userId, member}` | `chitchat:chat:room:<roomId>` | every socket subscribed to the room |
+| `ROOM_UPDATED {joinApproval}` | `chitchat:chat:room:<roomId>` | every socket subscribed to the room |
+| `ROOM_DELETED` | `chitchat:chat:room:<roomId>` | every socket subscribed to the room; each node then unsubscribes them all |
+| `JOIN_REQUESTED`, `JOIN_REQUEST_CLOSED {request}` | `chitchat:chat:user:<adminId>`, once per admin | every socket of each super admin and admin |
+| `JOIN_APPROVED`, `JOIN_REJECTED {request}` | `chitchat:chat:user:<requesterId>` | every socket of the requester |
+
+A requester isn't a member yet, so they can't `SUBSCRIBE` to the room. That is why request events go to the user channel. `ChatSessionRegistry.dispatchToUser` finds the user's sockets on this node through its `userSessions` index, whatever rooms they watch. The join-request events are sent to the room's admins one by one instead of to the room channel, because plain members must not see who asked to join.
+
+```
+dave (node-1)             node-2 (POST /join)                 Redis                  bob, admin (node-3)
+   │── POST /rooms/join ────────►│ insert join_requests (pending)    │                          │
+   │◄── {status: PENDING} ───────│ PUBLISH chat:user:<bob> ─────────►│── JOIN_REQUESTED ───────►│
+   │                             │                                   │       POST …/approve ◄───│
+   │                             │                                   │◄── PUBLISH chat:user:<dave>, room MEMBER_JOINED
+   │◄── JOIN_APPROVED ───────────┼───────────────────────────────────│── JOIN_REQUEST_CLOSED ──►│ (and every other admin)
+   │ SUBSCRIBE roomId (now a member)
+```
+
+Approving and rejecting both start by deleting the `join_requests` row, and only the admin whose delete removed it goes on. Two admins clicking at once therefore can't add the member twice; the second gets 404. Admin rights are read from `room_members.role` in Postgres on every call, so removing an admin takes effect at once.
+
+Deleting a room sets `rooms.deleted_at`. Every room query skips such rooms, so `SUBSCRIBE`, `SEND`, history and the invite link answer `NOT_FOUND` from then on. The cached membership of each member is cleared after the commit, so no node keeps letting someone into a room that is gone.
 
 ## 4. How the client shows a message
 

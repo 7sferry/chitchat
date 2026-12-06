@@ -39,7 +39,7 @@ public class DefaultLeaveRoomUseCase implements LeaveRoomUseCase{
 		Room room = roomGateway.findById(request.roomId())
 				.orElseThrow(() -> new NotFoundException("Room not found"));
 		if(room.isOwnedBy(request.userId())){
-			throw new ConflictException("The owner cannot leave the room");
+			throw new ConflictException("The super admin cannot leave the room");
 		}
 		RoomMember member = roomGateway.findMember(room.id(), request.userId())
 				.orElseThrow(() -> new NotFoundException("Room not found"));

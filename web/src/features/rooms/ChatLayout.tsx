@@ -3,9 +3,10 @@
  * on Desember 2026     *
  ************************/
 
-import {type FormEvent, useCallback, useEffect, useMemo, useState} from 'react';
+import {type FormEvent, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {NavLink, Outlet, useMatch, useNavigate} from 'react-router-dom';
 import {chatSocket} from '@/core/realtime/chatSocket';
+import type {JoinRequest} from '@/core/realtime/frames';
 import {useAuth} from '@/features/auth/authContext';
 import {roomApi} from './roomApi';
 import type {ChatOutletContext, Room} from './types';
@@ -29,6 +30,10 @@ export function ChatLayout() {
 	const [name, setName] = useState('');
 	const [invite, setInvite] = useState('');
 	const [joining, setJoining] = useState(false);
+	const [pending, setPending] = useState<JoinRequest[]>([]);
+	const [notice, setNotice] = useState<string | null>(null);
+	const roomsRef = useRef<Room[]>([]);
+	roomsRef.current = rooms;
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -43,9 +48,26 @@ export function ChatLayout() {
 			setRooms(list);
 			list.forEach((room) => chatSocket.subscribe(room.id));
 		}).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not load rooms'));
+		roomApi.myRequests().then((requests) => {
+			if (active) setPending(requests);
+		}).catch(() => undefined);
 		return () => {
 			active = false;
 		};
+	}, []);
+
+	const upsertRoom = useCallback((room: Room) => {
+		setRooms((current) => [room, ...current.filter((existing) => existing.id !== room.id)]);
+		chatSocket.subscribe(room.id);
+	}, []);
+
+	const replaceRoom = useCallback((room: Room) => {
+		setRooms((current) => current.map((existing) => (existing.id === room.id ? room : existing)));
+	}, []);
+
+	const addPendingRequest = useCallback((request: JoinRequest) => {
+		setPending((current) => [request, ...current.filter((existing) => existing.id !== request.id)]);
+		setNotice(`Request sent to "${request.roomName}". An admin needs to approve it.`);
 	}, []);
 
 	useEffect(() => chatSocket.onFrame((frame) => {
@@ -56,12 +78,29 @@ export function ChatLayout() {
 		if (frame.type === 'MEMBER_LEFT' && frame.userId === user?.userId) {
 			setRooms((current) => current.filter((room) => room.id !== frame.roomId));
 		}
-	}), [activeRoomId, user?.userId]);
-
-	const upsertRoom = useCallback((room: Room) => {
-		setRooms((current) => [room, ...current.filter((existing) => existing.id !== room.id)]);
-		chatSocket.subscribe(room.id);
-	}, []);
+		if (frame.type === 'ROOM_UPDATED') {
+			setRooms((current) => current.map((room) => (room.id === frame.roomId ? {...room, joinApproval: frame.joinApproval} : room)));
+		}
+		if (frame.type === 'ROOM_DELETED') {
+			const deleted = roomsRef.current.find((room) => room.id === frame.roomId);
+			if (deleted) setNotice(`"${deleted.name}" was deleted by its super admin.`);
+			setRooms((current) => current.filter((room) => room.id !== frame.roomId));
+			chatSocket.unsubscribe(frame.roomId);
+			if (frame.roomId === activeRoomId) navigate('/', {replace: true});
+		}
+		if (frame.type === 'MEMBER_ROLE_CHANGED' && frame.userId === user?.userId) {
+			void roomApi.detail(frame.roomId).then((detail) => replaceRoom(detail.room)).catch(() => undefined);
+		}
+		if ((frame.type === 'JOIN_APPROVED' || frame.type === 'JOIN_REJECTED') && frame.userId === user?.userId) {
+			setPending((current) => current.filter((request) => request.id !== frame.request.id));
+			if (frame.type === 'JOIN_REJECTED') {
+				setNotice(`Your request to join "${frame.request.roomName}" was declined.`);
+				return;
+			}
+			setNotice(`You're in! "${frame.request.roomName}" approved your request.`);
+			void roomApi.detail(frame.roomId).then((detail) => upsertRoom(detail.room)).catch(() => undefined);
+		}
+	}), [activeRoomId, user?.userId, navigate, upsertRoom, replaceRoom]);
 
 	const removeRoom = useCallback((roomId: string) => {
 		setRooms((current) => current.filter((room) => room.id !== roomId));
@@ -72,8 +111,8 @@ export function ChatLayout() {
 		setUnread((current) => (current[roomId] ? {...current, [roomId]: 0} : current));
 	}, []);
 
-	const context = useMemo<ChatOutletContext>(() => ({rooms, upsertRoom, removeRoom, markRead}),
-			[rooms, upsertRoom, removeRoom, markRead]);
+	const context = useMemo<ChatOutletContext>(() => ({rooms, upsertRoom, replaceRoom, addPendingRequest, removeRoom, markRead}),
+			[rooms, upsertRoom, replaceRoom, addPendingRequest, removeRoom, markRead]);
 
 	async function createRoom(event: FormEvent) {
 		event.preventDefault();
@@ -94,12 +133,17 @@ export function ChatLayout() {
 		const code = inviteCodeFrom(invite);
 		if (!code) return;
 		setError(null);
+		setNotice(null);
 		setJoining(true);
 		try {
-			const room = await roomApi.join(code);
-			upsertRoom(room);
+			const result = await roomApi.join(code);
 			setInvite('');
-			navigate(`/rooms/${room.id}`);
+			if (result.status === 'PENDING') {
+				addPendingRequest(result.request);
+				return;
+			}
+			upsertRoom(result.room);
+			navigate(`/rooms/${result.room.id}`);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : 'Could not join the room');
 		} finally {
@@ -130,6 +174,11 @@ export function ChatLayout() {
 						<button type="submit" disabled={!invite.trim() || joining}>{joining ? 'Joining…' : 'Join'}</button>
 					</form>
 					{error && <p className="error small">{error}</p>}
+					{notice && (
+							<p className="notice small">
+								{notice} <button className="link" onClick={() => setNotice(null)}>Dismiss</button>
+							</p>
+					)}
 					<nav className="room-list">
 						{rooms.length === 0 && <p className="muted small">No rooms yet. Create one, or paste an invite link or code above.</p>}
 						{rooms.map((room) => (
@@ -137,6 +186,13 @@ export function ChatLayout() {
 									<span className="room-name">{room.name}</span>
 									{!!unread[room.id] && <span className="badge">{unread[room.id]}</span>}
 								</NavLink>
+						))}
+						{pending.length > 0 && <div className="muted small pending-title">Waiting for approval</div>}
+						{pending.map((request) => (
+								<div key={request.id} className="room-link pending-room" title="An admin of this room needs to approve you">
+									<span className="room-name">{request.roomName}</span>
+									<span className="muted small">pending</span>
+								</div>
 						))}
 					</nav>
 				</aside>

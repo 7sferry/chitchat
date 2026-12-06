@@ -5,6 +5,8 @@
 
 export type MessageKind = 'TEXT' | 'JOINED' | 'LEFT';
 
+export type MemberRole = 'SUPER_ADMIN' | 'ADMIN' | 'MEMBER';
+
 export interface ChatMessage {
 	id: string;
 	roomId: string;
@@ -23,6 +25,17 @@ export interface RoomMember {
 	displayName: string;
 	joinedAt: string;
 	lastReadMessageId: string | null;
+	role: MemberRole;
+}
+
+export interface JoinRequest {
+	id: string;
+	roomId: string;
+	roomName: string;
+	userId: string;
+	username: string;
+	displayName: string;
+	requestedAt: string;
 }
 
 export type ServerFrame =
@@ -34,6 +47,10 @@ export type ServerFrame =
 		| {type: 'MESSAGE'; roomId: string; message: ChatMessage; userId: string}
 		| {type: 'MEMBER_JOINED'; roomId: string; member: RoomMember; message: ChatMessage; userId: string}
 		| {type: 'MEMBER_LEFT'; roomId: string; message: ChatMessage; userId: string}
+		| {type: 'MEMBER_ROLE_CHANGED'; roomId: string; member: RoomMember; userId: string}
+		| {type: 'ROOM_UPDATED'; roomId: string; joinApproval: boolean}
+		| {type: 'ROOM_DELETED'; roomId: string}
+		| {type: 'JOIN_REQUESTED' | 'JOIN_REQUEST_CLOSED' | 'JOIN_APPROVED' | 'JOIN_REJECTED'; roomId: string; userId: string; request: JoinRequest}
 		| {type: 'TYPING'; roomId: string; userId: string}
 		| {type: 'READ'; roomId: string; userId: string; messageId: string}
 		| {type: 'ERROR'; roomId?: string; clientId?: string; code: string; error: string}

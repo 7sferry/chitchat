@@ -6,6 +6,7 @@ import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomView;
 import org.example.chitchat.core.tools.IdGenerator;
 import org.example.chitchat.domain.common.exception.InvalidInputException;
+import org.example.chitchat.domain.room.MemberRole;
 import org.example.chitchat.domain.room.Room;
 import org.example.chitchat.domain.room.RoomName;
 
@@ -32,7 +33,7 @@ public class DefaultCreateRoomUseCase implements CreateRoomUseCase{
 		Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 		Room room = roomGateway.save(Room.create(idGenerator.generateId(), name, request.userId(),
 				inviteCodeIssuer.issue(), now));
-		roomGateway.addMember(room.id(), request.userId(), now);
-		presenter.present(RoomView.of(room, request.userId()));
+		roomGateway.addMember(room.id(), request.userId(), now, MemberRole.SUPER_ADMIN);
+		presenter.present(RoomView.of(room, MemberRole.SUPER_ADMIN));
 	}
 }

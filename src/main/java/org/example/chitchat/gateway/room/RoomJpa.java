@@ -31,6 +31,12 @@ public class RoomJpa{
 	private String ownerId;
 	@Column(name = "invite_code", nullable = false, length = 16)
 	private String inviteCode;
+
+	@Column(name = "join_approval", nullable = false)
+	private boolean joinApproval;
+
+	@Column(name = "deleted_at")
+	private Instant deletedAt;
 	@Version
 	private Integer version;
 	@Column(name = "created_at", nullable = false, updatable = false)

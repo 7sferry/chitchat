@@ -3,9 +3,11 @@ package org.example.chitchat.web.config;
 import com.password4j.Argon2Function;
 import com.password4j.types.Argon2;
 import lombok.SneakyThrows;
+import org.example.chitchat.core.message.MessageGateway;
 import org.example.chitchat.core.room.InviteCodeIssuer;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomMembership;
+import org.example.chitchat.core.room.RoomNotifier;
 import org.example.chitchat.core.session.SessionCache;
 import org.example.chitchat.core.session.SessionGateway;
 import org.example.chitchat.core.tools.CacheHandler;
@@ -102,6 +104,12 @@ public class ToolConfig{
 	@Bean
 	RoomMembership roomMembership(RoomGateway roomGateway, CacheHandler cacheHandler){
 		return new RoomMembership(roomGateway, cacheHandler);
+	}
+
+	@Bean
+	RoomNotifier roomNotifier(RoomGateway roomGateway, MessageGateway messageGateway, ChatPublisher chatPublisher,
+	                          IdGenerator idGenerator){
+		return new RoomNotifier(roomGateway, messageGateway, chatPublisher, idGenerator);
 	}
 
 	@Bean

@@ -9,4 +9,6 @@ import org.example.chitchat.domain.chat.ChatEvent;
 
 public interface ChatPublisher{
 	void publish(ChatEvent event);
+
+	void publishToUser(String userId, ChatEvent event);
 }
