@@ -10,7 +10,6 @@ import org.example.chitchat.domain.chat.ChatEvent;
 import org.example.chitchat.domain.common.exception.ForbiddenException;
 import org.example.chitchat.domain.common.exception.InvalidInputException;
 import org.example.chitchat.domain.room.Room;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -22,9 +21,7 @@ import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.BDDMockito.then;
-import static org.mockito.BDDMockito.willAnswer;
-import static org.mockito.BDDMockito.willReturn;
+import static org.mockito.BDDMockito.*;
 import static org.mockito.Mockito.never;
 
 /************************
