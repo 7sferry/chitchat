@@ -4,10 +4,14 @@ import com.password4j.Argon2Function;
 import com.password4j.types.Argon2;
 import lombok.SneakyThrows;
 import org.example.chitchat.core.message.MessageGateway;
+import org.example.chitchat.core.room.DefaultInviteCodeIssuer;
+import org.example.chitchat.core.room.DefaultRoomMembership;
+import org.example.chitchat.core.room.DefaultRoomNotifier;
 import org.example.chitchat.core.room.InviteCodeIssuer;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomMembership;
 import org.example.chitchat.core.room.RoomNotifier;
+import org.example.chitchat.core.session.DefaultSessionCache;
 import org.example.chitchat.core.session.SessionCache;
 import org.example.chitchat.core.session.SessionGateway;
 import org.example.chitchat.core.tools.CacheHandler;
@@ -98,22 +102,22 @@ public class ToolConfig{
 
 	@Bean
 	SessionCache sessionCache(SessionGateway sessionGateway, CacheHandler cacheHandler, TokenProcessor tokenProcessor){
-		return new SessionCache(sessionGateway, cacheHandler, tokenProcessor);
+		return new DefaultSessionCache(sessionGateway, cacheHandler, tokenProcessor);
 	}
 
 	@Bean
 	RoomMembership roomMembership(RoomGateway roomGateway, CacheHandler cacheHandler){
-		return new RoomMembership(roomGateway, cacheHandler);
+		return new DefaultRoomMembership(roomGateway, cacheHandler);
 	}
 
 	@Bean
 	RoomNotifier roomNotifier(RoomGateway roomGateway, MessageGateway messageGateway, ChatPublisher chatPublisher,
 	                          IdGenerator idGenerator){
-		return new RoomNotifier(roomGateway, messageGateway, chatPublisher, idGenerator);
+		return new DefaultRoomNotifier(roomGateway, messageGateway, chatPublisher, idGenerator);
 	}
 
 	@Bean
 	InviteCodeIssuer inviteCodeIssuer(RoomGateway roomGateway, InviteCodeGenerator inviteCodeGenerator){
-		return new InviteCodeIssuer(roomGateway, inviteCodeGenerator);
+		return new DefaultInviteCodeIssuer(roomGateway, inviteCodeGenerator);
 	}
 }

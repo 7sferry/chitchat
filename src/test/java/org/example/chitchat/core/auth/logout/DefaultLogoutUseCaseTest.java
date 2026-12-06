@@ -21,9 +21,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
-import static org.mockito.Mockito.mock;
+import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.Mockito.never;
 
 /************************
@@ -45,16 +44,17 @@ class DefaultLogoutUseCaseTest{
 	private AccessTokenReader accessTokenReader;
 	@Mock
 	private TokenRevocation tokenRevocation;
+	@Mock
+	private LogoutPresenter presenter;
 	@InjectMocks
 	private DefaultLogoutUseCase useCase;
 
 	@Test
-	void deletesTheSessionAndRevokesItsCachedAccessToken(){
-		LogoutPresenter presenter = mock(LogoutPresenter.class);
-		given(tokenProcessor.hashToken("raw-maya")).willReturn("hash-maya");
-		given(sessionCache.findAccessToken("hash-maya")).willReturn(Optional.of("jwt-maya"));
-		given(accessTokenReader.read("jwt-maya"))
-				.willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya", Instant.now().plusSeconds(600))));
+	void givenARefreshCookie_whenLoggingOut_thenDeletesTheSessionAndRevokesItsCachedAccessToken(){
+		willReturn("hash-maya").given(tokenProcessor).hashToken("raw-maya");
+		willReturn(Optional.of("jwt-maya")).given(sessionCache).findAccessToken("hash-maya");
+		willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya", Instant.now().plusSeconds(600))))
+				.given(accessTokenReader).read("jwt-maya");
 
 		useCase.execute(new LogoutRequest("raw-maya", null), presenter);
 
@@ -65,14 +65,13 @@ class DefaultLogoutUseCaseTest{
 	}
 
 	@Test
-	void alsoRevokesTheBearerTokenOfTheTabThatLogsOut(){
-		LogoutPresenter presenter = mock(LogoutPresenter.class);
-		given(tokenProcessor.hashToken("raw-maya")).willReturn("hash-maya");
-		given(sessionCache.findAccessToken("hash-maya")).willReturn(Optional.of("jwt-maya-new"));
-		given(accessTokenReader.read("jwt-maya-new"))
-				.willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya-new", Instant.now().plusSeconds(890))));
-		given(accessTokenReader.read("jwt-maya-old"))
-				.willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya-old", Instant.now().plusSeconds(400))));
+	void givenTheBearerTokenOfTheTab_whenLoggingOut_thenAlsoRevokesIt(){
+		willReturn("hash-maya").given(tokenProcessor).hashToken("raw-maya");
+		willReturn(Optional.of("jwt-maya-new")).given(sessionCache).findAccessToken("hash-maya");
+		willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya-new", Instant.now().plusSeconds(890))))
+				.given(accessTokenReader).read("jwt-maya-new");
+		willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya-old", Instant.now().plusSeconds(400))))
+				.given(accessTokenReader).read("jwt-maya-old");
 
 		useCase.execute(new LogoutRequest("raw-maya", "jwt-maya-old"), presenter);
 
@@ -81,11 +80,11 @@ class DefaultLogoutUseCaseTest{
 	}
 
 	@Test
-	void revokesOnlyForTheTokensRemainingLifetime(){
-		given(accessTokenReader.read("jwt-maya"))
-				.willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya", Instant.now().plusSeconds(300))));
+	void givenAnAccessToken_whenLoggingOut_thenRevokesItOnlyForItsRemainingLifetime(){
+		willReturn(Optional.of(new AccessGrant(MAYA, "jti-maya", Instant.now().plusSeconds(300))))
+				.given(accessTokenReader).read("jwt-maya");
 
-		useCase.execute(new LogoutRequest(null, "jwt-maya"), mock(LogoutPresenter.class));
+		useCase.execute(new LogoutRequest(null, "jwt-maya"), presenter);
 
 		then(tokenRevocation).should().revoke(eq("jti-maya"), argThat(remaining ->
 				remaining.compareTo(Duration.ofSeconds(295)) > 0 && remaining.compareTo(Duration.ofSeconds(300)) <= 0));
@@ -93,21 +92,21 @@ class DefaultLogoutUseCaseTest{
 	}
 
 	@Test
-	void skipsInvalidExpiredOrUnidentifiedTokens(){
-		given(accessTokenReader.read("garbage")).willReturn(Optional.empty());
-		useCase.execute(new LogoutRequest(null, "garbage"), mock(LogoutPresenter.class));
-		given(accessTokenReader.read("jwt-old")).willReturn(Optional.of(new AccessGrant(MAYA, "jti-old", Instant.now().minusSeconds(1))));
-		useCase.execute(new LogoutRequest(null, "jwt-old"), mock(LogoutPresenter.class));
-		given(accessTokenReader.read("jwt-legacy")).willReturn(Optional.of(new AccessGrant(MAYA, null, Instant.now().plusSeconds(60))));
-		useCase.execute(new LogoutRequest(null, "jwt-legacy"), mock(LogoutPresenter.class));
+	void givenAnInvalidExpiredOrUnidentifiedToken_whenLoggingOut_thenSkipsRevokingIt(){
+		willReturn(Optional.empty()).given(accessTokenReader).read("garbage");
+		useCase.execute(new LogoutRequest(null, "garbage"), presenter);
+		willReturn(Optional.of(new AccessGrant(MAYA, "jti-old", Instant.now().minusSeconds(1))))
+				.given(accessTokenReader).read("jwt-old");
+		useCase.execute(new LogoutRequest(null, "jwt-old"), presenter);
+		willReturn(Optional.of(new AccessGrant(MAYA, null, Instant.now().plusSeconds(60))))
+				.given(accessTokenReader).read("jwt-legacy");
+		useCase.execute(new LogoutRequest(null, "jwt-legacy"), presenter);
 
 		then(tokenRevocation).should(never()).revoke(anyString(), any());
 	}
 
 	@Test
-	void stillPresentsWithoutAnyToken(){
-		LogoutPresenter presenter = mock(LogoutPresenter.class);
-
+	void givenNoTokens_whenLoggingOut_thenStillPresentsWithoutTouchingAnything(){
 		useCase.execute(new LogoutRequest(null, null), presenter);
 
 		then(sessionGateway).shouldHaveNoInteractions();

@@ -1,5 +1,8 @@
 package org.example.chitchat.core.room.create;
 
+import org.assertj.core.api.BDDSoftAssertions;
+import org.assertj.core.api.junit.jupiter.InjectSoftAssertions;
+import org.assertj.core.api.junit.jupiter.SoftAssertionsExtension;
 import org.example.chitchat.core.room.InviteCodeIssuer;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomView;
@@ -18,54 +21,53 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.BDDSoftAssertions.thenSoftly;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
-import static org.mockito.Mockito.mock;
+import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.BDDMockito.willReturn;
 
 /************************
  * Made by [MR Ferry™]  *
  * on Desember 2026     *
  ************************/
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, SoftAssertionsExtension.class})
 class DefaultCreateRoomUseCaseTest{
+	@InjectSoftAssertions
+	private BDDSoftAssertions softly;
 	@Mock
 	private RoomGateway roomGateway;
 	@Mock
 	private InviteCodeIssuer inviteCodeIssuer;
 	@Mock
 	private IdGenerator idGenerator;
+	@Mock
+	private CreateRoomPresenter presenter;
 	@InjectMocks
 	private DefaultCreateRoomUseCase useCase;
 	@Captor
 	private ArgumentCaptor<RoomView> viewCaptor;
 
 	@Test
-	void createsTheRoomAndAddsTheOwnerAsMember(){
-		CreateRoomPresenter presenter = mock(CreateRoomPresenter.class);
-		given(idGenerator.generateId()).willReturn("01JROOMNGOPI");
-		given(inviteCodeIssuer.issue()).willReturn(new InviteCode("ABCDE12345"));
-		given(roomGateway.save(any(Room.class))).willAnswer(invocation -> invocation.getArgument(0));
+	void givenAName_whenCreatingARoom_thenTheCreatorJoinsAsSuperAdmin(){
+		willReturn("01JROOMNGOPI").given(idGenerator).generateId();
+		willReturn(new InviteCode("ABCDE12345")).given(inviteCodeIssuer).issue();
+		willAnswer(invocation -> invocation.getArgument(0)).given(roomGateway).save(any(Room.class));
 
 		useCase.execute(new CreateRoomRequest("01JGILANG", "  Ngopi Sore "), presenter);
 
 		then(roomGateway).should().addMember(eq("01JROOMNGOPI"), eq("01JGILANG"), any(Instant.class), eq(MemberRole.SUPER_ADMIN));
 		then(presenter).should().present(viewCaptor.capture());
-		thenSoftly(softly -> {
-			softly.then(viewCaptor.getValue().name()).isEqualTo("Ngopi Sore");
-			softly.then(viewCaptor.getValue().owner()).isTrue();
-			softly.then(viewCaptor.getValue().role()).isEqualTo(MemberRole.SUPER_ADMIN);
-			softly.then(viewCaptor.getValue().inviteCode()).isEqualTo("ABCDE12345");
-		});
+		softly.then(viewCaptor.getValue().name()).isEqualTo("Ngopi Sore");
+		softly.then(viewCaptor.getValue().owner()).isTrue();
+		softly.then(viewCaptor.getValue().role()).isEqualTo(MemberRole.SUPER_ADMIN);
+		softly.then(viewCaptor.getValue().inviteCode()).isEqualTo("ABCDE12345");
 	}
 
 	@Test
-	void rejectsABlankName(){
-		assertThatThrownBy(() -> useCase.execute(new CreateRoomRequest("01JGILANG", "   "), mock(CreateRoomPresenter.class)))
+	void givenABlankName_whenCreatingARoom_thenRejects(){
+		softly.thenThrownBy(() -> useCase.execute(new CreateRoomRequest("01JGILANG", "   "), presenter))
 				.isInstanceOf(InvalidInputException.class);
 		then(roomGateway).shouldHaveNoInteractions();
 	}

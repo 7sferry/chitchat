@@ -31,6 +31,7 @@
 		<jjwt.version>0.13.0</jjwt.version>
 		<password4j.version>1.8.4</password4j.version>
 		<ulid.version>8.3.0</ulid.version>
+		<spring-modulith.version>2.2.0</spring-modulith.version>
 		<project.build.outputTimestamp>${maven.build.timestamp}</project.build.outputTimestamp>
 	</properties>
 	<dependencies>
@@ -104,6 +105,11 @@
 		</dependency>
 
 		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-api</artifactId>
+		</dependency>
+
+		<dependency>
 			<groupId>org.projectlombok</groupId>
 			<artifactId>lombok</artifactId>
 			<optional>true</optional>
@@ -128,7 +134,24 @@
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-starter-test</artifactId>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
+
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>org.springframework.modulith</groupId>
+				<artifactId>spring-modulith-bom</artifactId>
+				<version>${spring-modulith.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
 
 	<build>
 		<plugins>

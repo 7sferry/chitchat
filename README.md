@@ -311,13 +311,29 @@ The backend follows qlaundry's clean architecture, packaged as layers inside one
 domain/    records + validation (Username, RoomName, InviteCode, MessageContent, ChatEvent…), exceptions
 core/      use cases: XxxUseCase / DefaultXxxUseCase / XxxRequest / XxxResponse / XxxPresenter,
            ports (UserGateway, RoomGateway, MessageGateway, SessionGateway, CacheHandler, ChatPublisher, TokenProcessor, TokenRevocation…)
-           auth/{register,login,refresh,logout}  room/{create,list,detail,join,invite,leave,subscribe}
+           auth/{register,login,refresh,logout}
+           room/{create,list,detail,join,invite,leave,subscribe,admin,settings,delete,request}
            message/{send,history,typing,read}  realtime/{ticket,redeem,authenticate}
 gateway/   JPA entities/repositories + Jpa*Gateway, RedisCacheHandler, RedisChatPublisher, RedisTokenRevocation
 web/       controllers, presenters, Spring config (security, use-case wiring), WebSocket handler,
-           ChatSessionRegistry (this node's sockets, by room and by token id), RedisChatSubscriber,
+           ChatSessionRegistry (this node's sockets, by room, token id and user), RedisChatSubscriber,
            RedisTokenRevokedSubscriber, SocketExpirySweeper
 ```
+
+### Module rules (Spring Modulith)
+
+This is qlaundry's layering (`*-domain`, `*-core`, `*-gateway`, `*-web-service` Maven modules) inside one Maven module. [Spring Modulith](https://spring.io/projects/spring-modulith) 2.2.0 enforces the boundaries that qlaundry's poms enforce. Each direct subpackage of `org.example.chitchat` is a module, and `ModularityTest` checks them all with the unit tests:
+
+| Module | May depend on | Declared in |
+|---|---|---|
+| `domain` | the JDK only | `domain/package-info.java` + ArchUnit rule in `ModularityTest` |
+| `core` | the JDK, Lombok and `domain`: use cases, port interfaces (gateways and tools) and logic-only helpers, no framework, DB, cache or web code | `core/package-info.java` + ArchUnit rule in `ModularityTest` |
+| `gateway` | `core`, `domain` | `gateway/package-info.java` |
+| `web` | `core`, `domain`, `gateway` (`web/config` wires the Redis beans and channel names) | `web/package-info.java` |
+
+`domain`, `core` and `gateway` are open modules: every subpackage is visible to the modules allowed to use them, so no `package-info.java` is needed below the layer packages. IntelliJ's Spring Modulith support reads the same annotations, so the IDE and the build agree. The annotation is the only Spring Modulith code in `core` and `domain`. It sits on the package declaration, and `spring-modulith-api` holds annotations only, with its Spring dependencies optional, so no class in these layers uses a framework. Modulith checks dependencies between modules but not libraries, so two ArchUnit rules in `ModularityTest` also check that `core` classes use only the JDK, Lombok, `core` and `domain`, and `domain` classes only the JDK and `domain`. `ApplicationModules.verify()` checks the declared dependencies and rejects cycles.
+
+Tool interfaces (`CacheHandler`, `TokenProcessor`, `PasswordTool`…) live in `core/tools`. Their framework-backed implementations live outside core, as in qlaundry: JWT, Argon2, ULID and invite codes in `web/tools`, Redis in `gateway`. Use cases depend only on interfaces. A collaborator with plain logic over ports stays in core as an interface plus a `Default…` implementation (`RoomMembership`, `RoomNotifier`, `SessionCache`, `InviteCodeIssuer`), and has its own unit test.
 
 Use cases are plain POJOs wired in `web/config/UseCaseConfig.java`. Gateways are per aggregate rather than per use case. `RedisChatPublisher` publishes after the surrounding transaction commits (or right away when there is none), so other nodes never see an event before its row is visible.
 
@@ -343,10 +359,18 @@ Frontend (`web/src`): `core/auth` (token store, single-flight refresh, session e
 ## Tests
 
 ```bash
-./mvnw test                                    # 88 unit tests, every use case (Mockito, no infra needed)
+./mvnw test                                    # 108 unit tests: every use case and core collaborator (Mockito, no infra needed) + module rules
 cd web && bun run build                        # type-check + bundle
 node scripts/cross-node-check.mjs              # end-to-end against the running 3-node cluster (54 checks)
 ```
+
+Unit tests are BDD style:
+- Each test covers one class; every dependency is a mock.
+- Mocks, captors, the object under test and the soft assertions come from annotations (`@Mock`, `@Captor`, `@InjectMocks`, `@InjectSoftAssertions BDDSoftAssertions softly`).
+- Stubs are `willReturn(x).given(mock).method(..)`, written inline in each test (no stub helpers or stubbing `@BeforeEach`).
+- Mockito checks are `then(mock).should()..`.
+- Assertions are AssertJ BDD soft assertions: `softly.then(..)` and `softly.thenThrownBy(..)`.
+- Each test is named `given<Context>_when<Action>_then<Outcome>` (or `given<Context>_then<Outcome>`), with one scenario per test.
 
 ## Known limits
 

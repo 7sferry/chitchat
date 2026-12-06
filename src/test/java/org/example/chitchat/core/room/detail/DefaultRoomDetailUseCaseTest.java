@@ -1,5 +1,8 @@
 package org.example.chitchat.core.room.detail;
 
+import org.assertj.core.api.BDDSoftAssertions;
+import org.assertj.core.api.junit.jupiter.InjectSoftAssertions;
+import org.assertj.core.api.junit.jupiter.SoftAssertionsExtension;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomMembership;
 import org.example.chitchat.domain.common.exception.NotFoundException;
@@ -18,53 +21,52 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.BDDSoftAssertions.thenSoftly;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.BDDMockito.willThrow;
-import static org.mockito.Mockito.mock;
 
 /************************
  * Made by [MR Ferry™]  *
  * on Desember 2026     *
  ************************/
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, SoftAssertionsExtension.class})
 class DefaultRoomDetailUseCaseTest{
+	@InjectSoftAssertions
+	private BDDSoftAssertions softly;
 	@Mock
 	private RoomGateway roomGateway;
 	@Mock
 	private RoomMembership roomMembership;
+	@Mock
+	private RoomDetailPresenter presenter;
 	@InjectMocks
 	private DefaultRoomDetailUseCase useCase;
 	@Captor
 	private ArgumentCaptor<RoomDetailResponse> responseCaptor;
 
 	@Test
-	void returnsTheRoomWithItsMembers(){
-		RoomDetailPresenter presenter = mock(RoomDetailPresenter.class);
+	void givenTheSuperAdmin_whenViewingTheRoom_thenReturnsItsMembersRoleAndInviteCode(){
 		RoomMember kiki = new RoomMember("01JKIKI", "kiki", "Kiki", Instant.now(), null, MemberRole.SUPER_ADMIN);
-		given(roomGateway.findById("r-band")).willReturn(Optional.of(new Room("r-band", "Band", "01JKIKI", "BANDBAND23", false, Instant.now(), null)));
-		given(roomGateway.findMembers("r-band")).willReturn(List.of(kiki));
+		willReturn(Optional.of(new Room("r-band", "Band", "01JKIKI", "BANDBAND23", false, Instant.now(), null)))
+				.given(roomGateway).findById("r-band");
+		willReturn(List.of(kiki)).given(roomGateway).findMembers("r-band");
 
 		useCase.execute(new RoomDetailRequest("01JKIKI", "r-band"), presenter);
 
 		then(roomMembership).should().requireMember("r-band", "01JKIKI");
 		then(presenter).should().present(responseCaptor.capture());
-		thenSoftly(softly -> {
-			softly.then(responseCaptor.getValue().room().name()).isEqualTo("Band");
-			softly.then(responseCaptor.getValue().members()).containsExactly(kiki);
-			softly.then(responseCaptor.getValue().room().role()).isEqualTo(MemberRole.SUPER_ADMIN);
-			softly.then(responseCaptor.getValue().room().inviteCode()).isEqualTo("BANDBAND23");
-		});
+		softly.then(responseCaptor.getValue().room().name()).isEqualTo("Band");
+		softly.then(responseCaptor.getValue().members()).containsExactly(kiki);
+		softly.then(responseCaptor.getValue().room().role()).isEqualTo(MemberRole.SUPER_ADMIN);
+		softly.then(responseCaptor.getValue().room().inviteCode()).isEqualTo("BANDBAND23");
 	}
 
 	@Test
-	void hidesRoomsFromNonMembers(){
+	void givenANonMember_whenViewingTheRoom_thenNotFound(){
 		willThrow(new NotFoundException("Room not found")).given(roomMembership).requireMember("r-band", "01JORANG");
 
-		assertThatThrownBy(() -> useCase.execute(new RoomDetailRequest("01JORANG", "r-band"), mock(RoomDetailPresenter.class)))
+		softly.thenThrownBy(() -> useCase.execute(new RoomDetailRequest("01JORANG", "r-band"), presenter))
 				.isInstanceOf(NotFoundException.class);
 		then(roomGateway).shouldHaveNoInteractions();
 	}

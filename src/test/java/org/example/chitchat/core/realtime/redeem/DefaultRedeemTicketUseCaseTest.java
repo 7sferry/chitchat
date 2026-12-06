@@ -6,13 +6,16 @@ import org.example.chitchat.core.tools.TokenRevocation;
 import org.example.chitchat.domain.session.AccessGrant;
 import org.example.chitchat.domain.session.AuthPrincipal;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
 import java.util.Optional;
 
-import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
-import static org.mockito.Mockito.mock;
+import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.Mockito.times;
 
 /************************
@@ -20,18 +23,23 @@ import static org.mockito.Mockito.times;
  * on Desember 2026     *
  ************************/
 
+@ExtendWith(MockitoExtension.class)
 class DefaultRedeemTicketUseCaseTest{
 	private static final AuthPrincipal HENDRA = new AuthPrincipal("01JHENDRA", "hendra", "Hendra");
 
-	private final CacheHandler cacheHandler = mock(CacheHandler.class);
-	private final TokenRevocation tokenRevocation = mock(TokenRevocation.class);
-	private final DefaultRedeemTicketUseCase useCase = new DefaultRedeemTicketUseCase(cacheHandler, tokenRevocation);
+	@Mock
+	private CacheHandler cacheHandler;
+	@Mock
+	private TokenRevocation tokenRevocation;
+	@Mock
+	private RedeemTicketPresenter presenter;
+	@InjectMocks
+	private DefaultRedeemTicketUseCase useCase;
 
 	@Test
-	void aValidTicketYieldsItsGrantOnce(){
-		RedeemTicketPresenter presenter = mock(RedeemTicketPresenter.class);
+	void givenAValidTicket_whenRedeemed_thenYieldsItsGrantOnce(){
 		AccessGrant grant = new AccessGrant(HENDRA, "jti-hendra", Instant.now().plusSeconds(600));
-		given(cacheHandler.getAndDelete(CacheKey.TICKET + "t-1", AccessGrant.class)).willReturn(Optional.of(grant));
+		willReturn(Optional.of(grant)).given(cacheHandler).getAndDelete(CacheKey.TICKET + "t-1", AccessGrant.class);
 
 		useCase.execute(new RedeemTicketRequest("t-1"), presenter);
 
@@ -39,9 +47,8 @@ class DefaultRedeemTicketUseCaseTest{
 	}
 
 	@Test
-	void aMissingOrUnknownTicketIsRejected(){
-		RedeemTicketPresenter presenter = mock(RedeemTicketPresenter.class);
-		given(cacheHandler.getAndDelete(CacheKey.TICKET + "used", AccessGrant.class)).willReturn(Optional.empty());
+	void givenAMissingOrUnknownTicket_whenRedeemed_thenRejects(){
+		willReturn(Optional.empty()).given(cacheHandler).getAndDelete(CacheKey.TICKET + "used", AccessGrant.class);
 
 		useCase.execute(new RedeemTicketRequest(null), presenter);
 		useCase.execute(new RedeemTicketRequest("used"), presenter);
@@ -50,10 +57,9 @@ class DefaultRedeemTicketUseCaseTest{
 	}
 
 	@Test
-	void aGrantThatExpiredWhileWaitingIsRejected(){
-		RedeemTicketPresenter presenter = mock(RedeemTicketPresenter.class);
+	void givenAGrantThatExpiredWhileWaiting_whenRedeemed_thenRejects(){
 		AccessGrant late = new AccessGrant(HENDRA, "jti-hendra", Instant.now().minusSeconds(1));
-		given(cacheHandler.getAndDelete(CacheKey.TICKET + "t-2", AccessGrant.class)).willReturn(Optional.of(late));
+		willReturn(Optional.of(late)).given(cacheHandler).getAndDelete(CacheKey.TICKET + "t-2", AccessGrant.class);
 
 		useCase.execute(new RedeemTicketRequest("t-2"), presenter);
 
@@ -61,11 +67,10 @@ class DefaultRedeemTicketUseCaseTest{
 	}
 
 	@Test
-	void aTicketIssuedBeforeLogoutIsRejectedAfterIt(){
-		RedeemTicketPresenter presenter = mock(RedeemTicketPresenter.class);
+	void givenATicketIssuedBeforeLogout_whenRedeemedAfterIt_thenRejects(){
 		AccessGrant grant = new AccessGrant(HENDRA, "jti-hendra", Instant.now().plusSeconds(600));
-		given(cacheHandler.getAndDelete(CacheKey.TICKET + "t-3", AccessGrant.class)).willReturn(Optional.of(grant));
-		given(tokenRevocation.isRevoked("jti-hendra")).willReturn(true);
+		willReturn(Optional.of(grant)).given(cacheHandler).getAndDelete(CacheKey.TICKET + "t-3", AccessGrant.class);
+		willReturn(true).given(tokenRevocation).isRevoked("jti-hendra");
 
 		useCase.execute(new RedeemTicketRequest("t-3"), presenter);
 

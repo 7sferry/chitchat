@@ -1,5 +1,8 @@
 package org.example.chitchat.core.room.invite;
 
+import org.assertj.core.api.BDDSoftAssertions;
+import org.assertj.core.api.junit.jupiter.InjectSoftAssertions;
+import org.assertj.core.api.junit.jupiter.SoftAssertionsExtension;
 import org.example.chitchat.core.room.InviteCodeIssuer;
 import org.example.chitchat.core.room.RoomGateway;
 import org.example.chitchat.core.room.RoomMembership;
@@ -20,12 +23,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.util.Optional;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
-import static org.mockito.Mockito.mock;
+import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.Mockito.never;
 
 /************************
@@ -33,40 +34,45 @@ import static org.mockito.Mockito.never;
  * on Desember 2026     *
  ************************/
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, SoftAssertionsExtension.class})
 class DefaultRegenerateInviteUseCaseTest{
+	@InjectSoftAssertions
+	private BDDSoftAssertions softly;
 	@Mock
 	private RoomGateway roomGateway;
 	@Mock
 	private RoomMembership roomMembership;
 	@Mock
 	private InviteCodeIssuer inviteCodeIssuer;
+	@Mock
+	private RegenerateInvitePresenter presenter;
 	@InjectMocks
 	private DefaultRegenerateInviteUseCase useCase;
 	@Captor
 	private ArgumentCaptor<RoomView> viewCaptor;
 
 	@Test
-	void replacesTheCodeForAnAdmin(){
-		RegenerateInvitePresenter presenter = mock(RegenerateInvitePresenter.class);
-		given(roomGateway.findById("r-ronda")).willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", false, Instant.now(), null)));
-		given(roomGateway.findMember("r-ronda", "01JPAKRT")).willReturn(Optional.of(member("01JPAKRT", MemberRole.ADMIN)));
-		given(inviteCodeIssuer.issue()).willReturn(new InviteCode("RNDABAR222"));
-		given(roomGateway.save(any(Room.class))).willAnswer(invocation -> invocation.getArgument(0));
+	void givenAnAdmin_whenRegeneratingTheInvite_thenReplacesTheCode(){
+		willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", false, Instant.now(), null)))
+				.given(roomGateway).findById("r-ronda");
+		willReturn(Optional.of(member("01JPAKRT", MemberRole.ADMIN))).given(roomGateway).findMember("r-ronda", "01JPAKRT");
+		willReturn(new InviteCode("RNDABAR222")).given(inviteCodeIssuer).issue();
+		willAnswer(invocation -> invocation.getArgument(0)).given(roomGateway).save(any(Room.class));
 
 		useCase.execute(new RegenerateInviteRequest("01JPAKRT", "r-ronda"), presenter);
 
 		then(presenter).should().present(viewCaptor.capture());
-		assertThat(viewCaptor.getValue().inviteCode()).isEqualTo("RNDABAR222");
+		softly.then(viewCaptor.getValue().inviteCode()).isEqualTo("RNDABAR222");
 	}
 
 	@Test
-	void refusesAPlainMember(){
-		given(roomGateway.findById("r-ronda")).willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", false, Instant.now(), null)));
-		given(roomGateway.findMember("r-ronda", "01JWARGA")).willReturn(Optional.of(member("01JWARGA", MemberRole.MEMBER)));
+	void givenAPlainMember_whenRegeneratingTheInvite_thenForbids(){
+		willReturn(Optional.of(new Room("r-ronda", "Ronda", "01JPAKRT", "RNDA1AMA22", false, Instant.now(), null)))
+				.given(roomGateway).findById("r-ronda");
+		willReturn(Optional.of(member("01JWARGA", MemberRole.MEMBER))).given(roomGateway).findMember("r-ronda", "01JWARGA");
 
-		assertThatThrownBy(() -> useCase.execute(new RegenerateInviteRequest("01JWARGA", "r-ronda"),
-				mock(RegenerateInvitePresenter.class))).isInstanceOf(ForbiddenException.class);
+		softly.thenThrownBy(() -> useCase.execute(new RegenerateInviteRequest("01JWARGA", "r-ronda"),
+				presenter)).isInstanceOf(ForbiddenException.class);
 		then(roomGateway).should(never()).save(any(Room.class));
 	}
 
